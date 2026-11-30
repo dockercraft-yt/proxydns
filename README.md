@@ -74,10 +74,10 @@ im Assistenten (DNS → Proxy → Prüfung) Pi-hole und NPM auswählen und verbi
 > Zugangsdaten sonst nicht entschlüsselt werden können.
 
 Statt der Umgebungsvariable kann ein **Docker-Secret** genutzt werden (nicht per
-`docker inspect` sichtbar) – siehe Kommentare in `docker-compose.yml`.
+`docker inspect` sichtbar) – siehe Kommentare in `compose.yaml`.
 
-**Update:** Tag in `docker-compose.yml` anheben, dann `docker compose pull && docker compose up -d`.
-Selbst bauen statt Image laden: siehe Kommentar bei `image:` in `docker-compose.yml`.
+**Update:** Tag in `compose.yaml` anheben, dann `docker compose pull && docker compose up -d`.
+Selbst bauen statt Image laden: siehe Kommentar bei `image:` in `compose.yaml`.
 
 ### Umgebungsvariablen
 

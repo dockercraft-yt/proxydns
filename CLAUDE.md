@@ -101,7 +101,7 @@ and the settings page then pick it up. Wizard input is only stored on "finish".
 
 ## Open ToDos
 
-- [ ] Translate the comments in `docker-compose.yml` and `.env.example` into English (or make them bilingual).
+- [x] Translate the comments in `docker-compose.yml` and `.env.example` into English (or make them bilingual).
 - [ ] Add security scanners to CI: `gosec`, `govulncheck`, and Trivy for the Docker image.
 - [ ] Support AdGuard Home as an alternative to Pi-hole.
 - [ ] Support NPMplus as an alternative to Nginx Proxy Manager.

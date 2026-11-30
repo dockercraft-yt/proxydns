@@ -74,10 +74,10 @@ select and connect Pi-hole and NPM in the wizard (DNS → Proxy → Check, see [
 > credentials cannot be decrypted.
 
 Instead of the environment variable you can use a **Docker secret** (not visible via
-`docker inspect`) – see the comments in `docker-compose.yml`.
+`docker inspect`) – see the comments in `compose.yaml`.
 
-**Updating:** bump the tag in `docker-compose.yml`, then `docker compose pull && docker compose up -d`.
-To build the image yourself instead of pulling it, see the comment at `image:` in `docker-compose.yml`.
+**Updating:** bump the tag in `compose.yaml`, then `docker compose pull && docker compose up -d`.
+To build the image yourself instead of pulling it, see the comment at `image:` in `compose.yaml`.
 
 ### Environment variables
 

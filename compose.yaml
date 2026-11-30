@@ -1,0 +1,52 @@
+# Fixed project name: the volume is always "proxydns_proxydns-data", regardless of the folder name.
+name: proxydns
+
+services:
+  proxydns:
+    # Prebuilt image published with the GitHub releases. To update, bump the tag and run
+    # "docker compose pull && docker compose up -d".
+    image: ghcr.io/dockercraft-yt/proxydns:0.0.2-alpha
+    # To build it yourself instead: comment out the line above, uncomment the one below
+    # and run "docker compose up -d --build":
+    # build: .
+    container_name: proxydns
+    restart: unless-stopped
+    # Optional: run the container as a specific host user and group (UID:GID, see "id -u" and
+    # "id -g"), e.g. when using a bind mount for /data. Default: non-root user 65532:65532.
+    # /data must be owned by this UID (write access alone is not enough), so change the owner
+    # of existing data first (chown -R). A Docker secret file must be readable by it as well.
+    # user: "1000:1000"
+    ports:
+      # Only run this inside your LAN. Optionally bind to a LAN IP, e.g. "192.168.1.10:8080:8080"
+      - "8080:8080"
+    environment:
+      # Master passphrase (min. 16 characters). The key that encrypts all stored
+      # API secrets is derived from it with Argon2id.
+      # The value is set in the .env file next to this file (see .env.example).
+      PROXYDNS_MASTER_PASSPHRASE: ${PROXYDNS_MASTER_PASSPHRASE:?set PROXYDNS_MASTER_PASSPHRASE in .env}
+
+      # More secure (not visible via "docker inspect"): a Docker secret instead of the variable.
+      # Remove the passphrase line above, then uncomment the next line and both secrets blocks below.
+      # PROXYDNS_MASTER_PASSPHRASE_FILE: /run/secrets/proxydns_master_passphrase
+
+      # If the app itself runs behind an HTTPS reverse proxy (e.g. NPM):
+      # PROXYDNS_SECURE_COOKIES: "true"
+      # PROXYDNS_TRUST_PROXY: "true"
+    # secrets:
+    #   - proxydns_master_passphrase
+    volumes:
+      - proxydns-data:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+# secrets:
+#   proxydns_master_passphrase:
+#     file: ./secrets/master_passphrase.txt
+
+volumes:
+  proxydns-data:
