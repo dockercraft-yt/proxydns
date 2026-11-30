@@ -47,6 +47,7 @@ After changing UI texts, make sure every key exists in **both** `i18n/de.json` a
 ```
 internal/secure   Argon2id password hashing, AES-256-GCM Box (context-bound), master key (keyfile | passphrase)
 internal/store    SQLite (modernc, no CGO): users, sessions (token hashes), settings (+encrypted secrets), HMAC-chained audit log
+internal/provider neutral DNS / Proxy interfaces and types implemented by the backend clients
 internal/pihole   Pi-hole v6 client (dns.hosts only)
 internal/npm      NPM client (proxy hosts, certificates, access lists)
 internal/httpx    hardened HTTP client: https only, cert verification always on, optional CA PEM, no redirects
@@ -59,6 +60,9 @@ internal/web      embedded frontend (vanilla JS, no build step)
 - Secrets (API passwords, client secret, TOTP seeds) are stored **only** via `store.SaveSettings` /
   `SealUserSecret` (AES-GCM with a context string). Never return them to the client, never log them.
 - Backend URLs must be `https://`; never add an "insecure skip verify" option (user decision).
+- A stored backend password is only used with the stored URL and CA certificate, the OIDC client secret only
+  with the stored issuer; changing one of these requires entering the secret again.
+  On save, the connection data of providers that are no longer selected is deleted.
 - Every state-changing API call needs header `X-ProxyDNS-Request: 1`; authenticated ones additionally the
   session `X-CSRF-Token` (server mode).
 - Validation returns stable **error codes** (`writeError(w, status, "code", detail)`); each code needs
@@ -77,6 +81,15 @@ internal/web      embedded frontend (vanilla JS, no build step)
   with the reason in `session.message`, not `error.message`.
 - NPM: older versions return booleans as `0/1` and IDs as strings → use `npm.Bool` / `npm.Int`.
   API users must not have 2FA (`requires_2fa`).
+
+## Adding a provider
+
+Providers are listed in `internal/server/providers.go`. Entries without an `open*` function appear as
+"coming soon" tabs in the setup wizard and are rejected by the API. To enable one: implement
+`provider.DNS` / `provider.Proxy`, set its field refs and `open*` function, extend `settingsUpdate` (incl.
+`normalize`, `plain`, `secrets`, secret validation) and `settingsDTO`, add its fields to `PROVIDER_FORMS` in
+`app.js` and the `err.<id>_not_configured|auth_failed|2fa_enabled|error` texts. The wizard, the connection check
+and the settings page then pick it up. Wizard input is only stored on "finish".
 
 ## Release
 

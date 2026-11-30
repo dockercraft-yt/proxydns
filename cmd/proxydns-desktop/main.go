@@ -87,7 +87,9 @@ func openLog(dataDir string) (*slog.Logger, func()) {
 	closeFn := func() {}
 	if err := os.MkdirAll(dataDir, 0o700); err == nil {
 		if f, err := os.OpenFile(filepath.Join(dataDir, "proxydns.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
-			w = io.MultiWriter(os.Stderr, f)
+			// File first: MultiWriter stops at the first error, and a Windows GUI
+			// app has no valid stderr.
+			w = io.MultiWriter(f, os.Stderr)
 			closeFn = func() { f.Close() }
 		}
 	}

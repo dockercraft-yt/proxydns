@@ -375,6 +375,35 @@ td .muted.small { margin-top: .15rem; }
 .route-value { overflow-wrap: anywhere; }
 .route-arrow { align-self: center; color: var(--muted); font-weight: 600; }
 
+/* ---- setup wizard -------------------------------------------------------- */
+.wizard { max-width: 720px; margin: 1rem auto; padding: 1.75rem; box-shadow: var(--shadow-pop); }
+.wizard h1 { font-size: 1.5rem; }
+.steps { display: flex; gap: .5rem; list-style: none; margin: 0 0 1.25rem; padding: 0; }
+.steps li { flex: 1; border-bottom: 3px solid var(--separator); padding-bottom: .4rem; color: var(--muted); }
+.steps li.done, .steps li.current { border-color: var(--accent); }
+.steps li.current { color: var(--text); font-weight: 600; }
+.step { display: flex; align-items: center; justify-content: flex-start; gap: .5rem; min-height: 32px; padding: .2rem .3rem; }
+button.step { background: none; color: var(--accent); }
+.step-no {
+  width: 24px; height: 24px; border-radius: 50%; flex: none; display: grid; place-items: center;
+  font-size: .8rem; font-weight: 600; background: var(--fill); color: inherit;
+}
+.steps li.current .step-no { background: var(--accent-fill); color: var(--accent-text); }
+.tabs { display: flex; flex-wrap: wrap; gap: .35rem; border-bottom: 1px solid var(--separator); padding-bottom: .6rem; margin-bottom: .9rem; }
+.tab .badge { margin: 0; }
+.tab[aria-selected=true] { background: var(--accent-soft); color: var(--accent); font-weight: 600; }
+.tab:disabled { filter: grayscale(1); cursor: not-allowed; }
+.wizard-panel { min-height: 8rem; }
+.wizard-foot { margin-top: 1rem; padding-top: 1rem; border-top: 1px solid var(--separator); }
+.check-row { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 1rem; padding: .8rem 0; }
+.check-row + .check-row { border-top: 1px solid var(--separator); }
+.check-result p { margin: .3rem 0 .5rem; overflow-wrap: anywhere; }
+.check-result .badge { white-space: normal; }
+@media (max-width: 560px) {
+  .wizard { padding: 1.1rem; margin: 0 auto; }
+  .check-row { grid-template-columns: minmax(0, 1fr); gap: .4rem; }
+}
+
 /* ---- misc ---------------------------------------------------------------- */
 .qr { background: #fff; padding: .5rem; border-radius: var(--radius-sm); width: 240px; height: 240px; }
 .location { border: 1px solid var(--separator); background: var(--surface-2); border-radius: var(--radius-sm); padding: .75rem .9rem; margin-bottom: .75rem; }

@@ -13,10 +13,11 @@ import (
 	"strings"
 
 	"proxydns/internal/httpx"
+	"proxydns/internal/provider"
 )
 
 // ErrAuth is returned when the password / app password is rejected.
-var ErrAuth = errors.New("pihole: authentication failed")
+var ErrAuth = fmt.Errorf("pihole: %w", provider.ErrAuth)
 
 // APIError is an error reported by the Pi-hole API.
 type APIError struct {
@@ -33,10 +34,7 @@ func (e *APIError) Error() string {
 }
 
 // HostEntry is one local DNS record line ("IP host [host...]").
-type HostEntry struct {
-	IP        string
-	Hostnames []string
-}
+type HostEntry = provider.HostRecord
 
 // Client talks to one Pi-hole instance. It is not safe for concurrent use.
 type Client struct {

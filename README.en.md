@@ -67,7 +67,7 @@ docker logs proxydns      # shows the setup code
 ```
 
 Then open `http://<server>:8080`, enter the setup code and create the first admin, and finally
-enter the connections to Pi-hole and NPM (see [Preparing Pi-hole and NPM](#preparing-pi-hole-and-npm)).
+select and connect Pi-hole and NPM in the wizard (DNS → Proxy → Check, see [Preparing Pi-hole and NPM](#preparing-pi-hole-and-npm)).
 
 > [!IMPORTANT]
 > **Keep the passphrase safe!** Without it the app no longer starts, because the stored

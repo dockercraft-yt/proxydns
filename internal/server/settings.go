@@ -6,13 +6,11 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
-	"sync"
 	"time"
 
 	"proxydns/internal/httpx"
-	"proxydns/internal/npm"
-	"proxydns/internal/pihole"
 )
 
 // Setting keys.
@@ -32,7 +30,9 @@ const (
 	kOIDCClientSecret = "oidc.client_secret" // secret
 	kOIDCRedirectURL  = "oidc.redirect_url"
 	kOIDCButtonLabel  = "oidc.button_label"
-	// kVerified is "true" once Pi-hole and NPM settings were saved after a
+	kDNSProvider      = "dns.provider"
+	kProxyProvider    = "proxy.provider"
+	// kVerified is "true" once the DNS and proxy settings were saved after a
 	// successful connection check. Without it the app stays in setup mode.
 	kVerified = "setup.verified"
 )
@@ -41,12 +41,9 @@ const backendTimeout = 30 * time.Second
 
 // appSettings is the non-secret part of the configuration.
 type appSettings struct {
-	PiholeURL       string
-	PiholeCA        string
-	NPMURL          string
-	NPMEmail        string
-	NPMCA           string
-	NPMTargetIP     string
+	DNSProvider     string // "" until selected in the setup wizard
+	ProxyProvider   string
+	NPMTargetIP     string // proxy IP that new DNS records point to
 	AllowedDomains  []string
 	OIDCEnabled     bool
 	OIDCIssuer      string
@@ -54,6 +51,8 @@ type appSettings struct {
 	OIDCRedirectURL string
 	OIDCButtonLabel string
 	Verified        bool
+
+	plain map[string]string // all non-secret settings by key
 }
 
 func (s *Server) loadSettings() (*appSettings, error) {
@@ -62,12 +61,9 @@ func (s *Server) loadSettings() (*appSettings, error) {
 		return nil, err
 	}
 	allowed, _ := parseDomainList(m[kAllowedDomains])
-	return &appSettings{
-		PiholeURL:       m[kPiholeURL],
-		PiholeCA:        m[kPiholeCA],
-		NPMURL:          m[kNPMURL],
-		NPMEmail:        m[kNPMEmail],
-		NPMCA:           m[kNPMCA],
+	st := &appSettings{
+		DNSProvider:     m[kDNSProvider],
+		ProxyProvider:   m[kProxyProvider],
 		NPMTargetIP:     m[kNPMTargetIP],
 		AllowedDomains:  allowed,
 		OIDCEnabled:     m[kOIDCEnabled] == "true",
@@ -76,24 +72,40 @@ func (s *Server) loadSettings() (*appSettings, error) {
 		OIDCRedirectURL: m[kOIDCRedirectURL],
 		OIDCButtonLabel: m[kOIDCButtonLabel],
 		Verified:        m[kVerified] == "true",
-	}, nil
+		plain:           m,
+	}
+	// Installations from before the provider selection used Pi-hole and NPM.
+	if st.Verified {
+		if st.DNSProvider == "" {
+			st.DNSProvider = "pihole"
+		}
+		if st.ProxyProvider == "" {
+			st.ProxyProvider = "npm"
+		}
+	}
+	return st, nil
 }
 
 var errNotConfigured = errors.New("not configured")
 
-// backendsConfigured reports whether all required Pi-hole and NPM settings
-// are stored. Until then the application is in setup mode: only auth,
-// account and settings endpoints are usable.
+// backendsConfigured reports whether a DNS and a proxy provider are selected
+// and all their required settings are stored. Until then the application is in
+// setup mode: only auth, account and settings endpoints are usable.
 func (s *Server) backendsConfigured() (bool, error) {
 	st, err := s.loadSettings()
-	if err != nil {
+	if err != nil || !st.Verified {
 		return false, err
 	}
-	if !st.Verified || st.PiholeURL == "" || st.NPMURL == "" || st.NPMEmail == "" || st.NPMTargetIP == "" {
-		return false, nil
-	}
-	for _, k := range []string{kPiholePassword, kNPMPassword} {
-		ok, err := s.store.HasSecret(k)
+	for _, d := range []*providerDef{
+		findProvider(dnsProviders, st.DNSProvider),
+		findProvider(proxyProviders, st.ProxyProvider),
+	} {
+		if d == nil || st.plain[d.url.key] == "" ||
+			(d.user.key != "" && st.plain[d.user.key] == "") ||
+			(d.targetIP && st.NPMTargetIP == "") {
+			return false, nil
+		}
+		ok, err := s.store.HasSecret(d.password.key)
 		if err != nil || !ok {
 			return false, err
 		}
@@ -101,61 +113,27 @@ func (s *Server) backendsConfigured() (bool, error) {
 	return true, nil
 }
 
-func (s *Server) piholeClient(st *appSettings) (*pihole.Client, error) {
-	pw, err := s.store.Secret(kPiholePassword)
-	if err != nil {
-		return nil, err
-	}
-	return newPiholeClient(st.PiholeURL, pw, st.PiholeCA)
-}
-
-func newPiholeClient(baseURL, pw, caPEM string) (*pihole.Client, error) {
-	if baseURL == "" || pw == "" {
-		return nil, errNotConfigured
-	}
-	hc, err := httpx.NewClient(caPEM, backendTimeout)
-	if err != nil {
-		return nil, err
-	}
-	return pihole.New(baseURL, pw, hc)
-}
-
-func (s *Server) npmClient(st *appSettings) (*npm.Client, error) {
-	pw, err := s.store.Secret(kNPMPassword)
-	if err != nil {
-		return nil, err
-	}
-	return newNPMClient(st.NPMURL, st.NPMEmail, pw, st.NPMCA)
-}
-
-func newNPMClient(baseURL, email, pw, caPEM string) (*npm.Client, error) {
-	if baseURL == "" || email == "" || pw == "" {
-		return nil, errNotConfigured
-	}
-	hc, err := httpx.NewClient(caPEM, backendTimeout)
-	if err != nil {
-		return nil, err
-	}
-	return npm.New(baseURL, email, pw, hc)
-}
-
 type settingsDTO struct {
-	PiholeURL           string `json:"piholeUrl"`
-	PiholePasswordSet   bool   `json:"piholePasswordSet"`
-	PiholeCA            string `json:"piholeCaPem"`
-	NPMURL              string `json:"npmUrl"`
-	NPMEmail            string `json:"npmEmail"`
-	NPMPasswordSet      bool   `json:"npmPasswordSet"`
-	NPMCA               string `json:"npmCaPem"`
-	NPMTargetIP         string `json:"npmTargetIp"`
-	AllowedDomains      string `json:"allowedDomains"`
-	OIDCAvailable       bool   `json:"oidcAvailable"`
-	OIDCEnabled         bool   `json:"oidcEnabled"`
-	OIDCIssuer          string `json:"oidcIssuer"`
-	OIDCClientID        string `json:"oidcClientId"`
-	OIDCClientSecretSet bool   `json:"oidcClientSecretSet"`
-	OIDCRedirectURL     string `json:"oidcRedirectUrl"`
-	OIDCButtonLabel     string `json:"oidcButtonLabel"`
+	DNSProviders        []providerDTO `json:"dnsProviders"`
+	ProxyProviders      []providerDTO `json:"proxyProviders"`
+	DNSProvider         string        `json:"dnsProvider"`
+	ProxyProvider       string        `json:"proxyProvider"`
+	PiholeURL           string        `json:"piholeUrl"`
+	PiholePasswordSet   bool          `json:"piholePasswordSet"`
+	PiholeCA            string        `json:"piholeCaPem"`
+	NPMURL              string        `json:"npmUrl"`
+	NPMEmail            string        `json:"npmEmail"`
+	NPMPasswordSet      bool          `json:"npmPasswordSet"`
+	NPMCA               string        `json:"npmCaPem"`
+	NPMTargetIP         string        `json:"npmTargetIp"`
+	AllowedDomains      string        `json:"allowedDomains"`
+	OIDCAvailable       bool          `json:"oidcAvailable"`
+	OIDCEnabled         bool          `json:"oidcEnabled"`
+	OIDCIssuer          string        `json:"oidcIssuer"`
+	OIDCClientID        string        `json:"oidcClientId"`
+	OIDCClientSecretSet bool          `json:"oidcClientSecretSet"`
+	OIDCRedirectURL     string        `json:"oidcRedirectUrl"`
+	OIDCButtonLabel     string        `json:"oidcButtonLabel"`
 }
 
 func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, a *authCtx) {
@@ -165,11 +143,15 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, a *au
 		return
 	}
 	dto := settingsDTO{
-		PiholeURL:       st.PiholeURL,
-		PiholeCA:        st.PiholeCA,
-		NPMURL:          st.NPMURL,
-		NPMEmail:        st.NPMEmail,
-		NPMCA:           st.NPMCA,
+		DNSProviders:    providerDTOs(dnsProviders),
+		ProxyProviders:  providerDTOs(proxyProviders),
+		DNSProvider:     st.DNSProvider,
+		ProxyProvider:   st.ProxyProvider,
+		PiholeURL:       st.plain[kPiholeURL],
+		PiholeCA:        st.plain[kPiholeCA],
+		NPMURL:          st.plain[kNPMURL],
+		NPMEmail:        st.plain[kNPMEmail],
+		NPMCA:           st.plain[kNPMCA],
 		NPMTargetIP:     st.NPMTargetIP,
 		AllowedDomains:  strings.Join(st.AllowedDomains, ", "),
 		OIDCAvailable:   !s.desktop(),
@@ -186,6 +168,8 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, a *au
 }
 
 type settingsUpdate struct {
+	DNSProvider      string  `json:"dnsProvider"`
+	ProxyProvider    string  `json:"proxyProvider"`
 	PiholeURL        string  `json:"piholeUrl"`
 	PiholePassword   *string `json:"piholePassword"`
 	PiholeCA         string  `json:"piholeCaPem"`
@@ -203,48 +187,122 @@ type settingsUpdate struct {
 	OIDCButtonLabel  string  `json:"oidcButtonLabel"`
 }
 
-func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *authCtx) {
-	var in settingsUpdate
-	if !decodeJSON(w, r, &in) {
-		return
-	}
-	trim := func(p *string) {
+// normalize trims all values. Copy & paste often adds a space or newline.
+func (in *settingsUpdate) normalize() {
+	for _, p := range []*string{
+		&in.PiholeURL, &in.PiholeCA, &in.NPMURL, &in.NPMEmail, &in.NPMCA, &in.NPMTargetIP,
+		&in.OIDCIssuer, &in.OIDCClientID, &in.OIDCRedirectURL, &in.OIDCButtonLabel,
+		in.PiholePassword, in.NPMPassword, in.OIDCClientSecret,
+	} {
 		if p != nil {
 			*p = strings.TrimSpace(*p)
 		}
 	}
-	in.PiholeURL = strings.TrimSpace(in.PiholeURL)
-	in.NPMURL = strings.TrimSpace(in.NPMURL)
-	in.NPMEmail = strings.TrimSpace(in.NPMEmail)
-	in.NPMTargetIP = strings.TrimSpace(in.NPMTargetIP)
-	in.OIDCIssuer = strings.TrimSpace(in.OIDCIssuer)
-	in.OIDCClientID = strings.TrimSpace(in.OIDCClientID)
-	in.OIDCRedirectURL = strings.TrimSpace(in.OIDCRedirectURL)
-	in.OIDCButtonLabel = strings.TrimSpace(in.OIDCButtonLabel)
-	// Copy & paste often adds a trailing space or newline.
-	trim(in.PiholePassword)
-	trim(in.NPMPassword)
-	trim(in.OIDCClientSecret)
+}
 
-	if code, field := s.validateSettings(&in); code != "" {
+// plain returns the submitted non-secret provider settings by key.
+func (in *settingsUpdate) plain() map[string]string {
+	return map[string]string{
+		kPiholeURL: in.PiholeURL,
+		kPiholeCA:  in.PiholeCA,
+		kNPMURL:    in.NPMURL,
+		kNPMEmail:  in.NPMEmail,
+		kNPMCA:     in.NPMCA,
+	}
+}
+
+// secrets returns the submitted provider secrets by key (nil = unchanged).
+func (in *settingsUpdate) secrets() map[string]*string {
+	return map[string]*string{
+		kPiholePassword: in.PiholePassword,
+		kNPMPassword:    in.NPMPassword,
+	}
+}
+
+// readSettings decodes, normalises and validates a settings request. It writes
+// the error response itself and returns false on failure.
+func (s *Server) readSettings(w http.ResponseWriter, r *http.Request, in *settingsUpdate) bool {
+	if !decodeJSON(w, r, in) {
+		return false
+	}
+	in.normalize()
+	if code, field := s.validateSettings(in); code != "" {
 		writeError(w, http.StatusBadRequest, code, field)
+		return false
+	}
+	return true
+}
+
+// handleCheckSettings tests the selected providers with the submitted values
+// without storing anything (last step of the setup wizard).
+func (s *Server) handleCheckSettings(w http.ResponseWriter, r *http.Request, a *authCtx) {
+	var in settingsUpdate
+	if !s.readSettings(w, r, &in) {
+		return
+	}
+	checks, err := s.checkBackends(r.Context(), &in)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	ok, details := summarizeChecks(checks)
+	s.audit(r, a.user, "settings_test", "", ok, details)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": ok, "checks": checks})
+}
+
+// summarizeChecks reports whether all checks passed and an audit text.
+func summarizeChecks(checks []*backendCheck) (bool, string) {
+	ok := true
+	parts := []string{}
+	for _, c := range checks {
+		state := "ok"
+		if !c.OK {
+			ok, state = false, c.Code
+		}
+		parts = append(parts, c.Provider+": "+state)
+	}
+	return ok, strings.Join(parts, ", ")
+}
+
+func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *authCtx) {
+	var in settingsUpdate
+	if !s.readSettings(w, r, &in) {
 		return
 	}
 	allowed, _ := parseDomainList(in.AllowedDomains)
 
-	// Pi-hole and NPM must be reachable with the submitted values before
+	s.settingsMu.Lock()
+	defer s.settingsMu.Unlock()
+
+	// The stored client secret belongs to the stored issuer: never send it to
+	// a new one. Also applies while OIDC is disabled (it can be enabled later).
+	if in.OIDCClientSecret == nil && in.OIDCIssuer != "" {
+		st, err := s.loadSettings()
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		stored, err := s.store.HasSecret(kOIDCClientSecret)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if stored && in.OIDCIssuer != st.OIDCIssuer {
+			s.audit(r, a.user, "settings_update", "", false, "OIDC issuer changed without client secret")
+			writeError(w, http.StatusBadRequest, "oidc_secret_reentry_required", "oidcClientSecret")
+			return
+		}
+	}
+
+	// The selected providers must be reachable with the submitted values before
 	// anything is stored (a working configuration cannot be saved broken).
 	checks, err := s.checkBackends(r.Context(), &in)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "internal")
 		return
 	}
-	if len(checks) > 0 {
-		failed := []string{}
-		for b, c := range checks {
-			failed = append(failed, b+": "+c.Code)
-		}
-		s.audit(r, a.user, "settings_update", "", false, "connection check failed: "+strings.Join(failed, ", "))
+	if ok, details := summarizeChecks(checks); !ok {
+		s.audit(r, a.user, "settings_update", "", false, "connection check failed: "+details)
 		writeJSON(w, http.StatusUnprocessableEntity, settingsCheckError{Error: "settings_check_failed", Checks: checks})
 		return
 	}
@@ -254,11 +312,8 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *a
 		oidcEnabled = "true"
 	}
 	plain := map[string]string{
-		kPiholeURL:       in.PiholeURL,
-		kPiholeCA:        strings.TrimSpace(in.PiholeCA),
-		kNPMURL:          in.NPMURL,
-		kNPMEmail:        in.NPMEmail,
-		kNPMCA:           strings.TrimSpace(in.NPMCA),
+		kDNSProvider:     in.DNSProvider,
+		kProxyProvider:   in.ProxyProvider,
 		kNPMTargetIP:     in.NPMTargetIP,
 		kAllowedDomains:  strings.Join(allowed, ","),
 		kOIDCEnabled:     oidcEnabled,
@@ -268,10 +323,41 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *a
 		kOIDCButtonLabel: in.OIDCButtonLabel,
 		kVerified:        "true",
 	}
-	secrets := map[string]*string{
-		kPiholePassword:   in.PiholePassword,
-		kNPMPassword:      in.NPMPassword,
-		kOIDCClientSecret: in.OIDCClientSecret,
+	secrets := map[string]*string{kOIDCClientSecret: in.OIDCClientSecret}
+	// Only the checked providers are stored.
+	inPlain, inSecrets := in.plain(), in.secrets()
+	for _, d := range []*providerDef{
+		findProvider(dnsProviders, in.DNSProvider),
+		findProvider(proxyProviders, in.ProxyProvider),
+	} {
+		for _, f := range []fieldRef{d.url, d.user, d.ca} {
+			if f.key != "" {
+				plain[f.key] = inPlain[f.key]
+			}
+		}
+		secrets[d.password.key] = inSecrets[d.password.key]
+	}
+	// Connection data of providers that are no longer selected is removed.
+	removed := []string{}
+	for _, d := range slices.Concat(dnsProviders, proxyProviders) {
+		if d.password.key == "" || d.ID == in.DNSProvider || d.ID == in.ProxyProvider {
+			continue
+		}
+		had, err := s.store.HasSecret(d.password.key)
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		if had {
+			removed = append(removed, d.ID)
+		}
+		empty := ""
+		secrets[d.password.key] = &empty
+		for _, f := range []fieldRef{d.url, d.user, d.ca} {
+			if f.key != "" {
+				plain[f.key] = ""
+			}
+		}
 	}
 	if err := s.store.SaveSettings(plain, secrets); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal")
@@ -281,133 +367,31 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *a
 
 	changedSecrets := []string{}
 	for k, v := range secrets {
-		if v != nil {
+		if v != nil && *v != "" {
 			changedSecrets = append(changedSecrets, k)
 		}
 	}
-	s.audit(r, a.user, "settings_update", "", true, "secrets changed: "+strings.Join(changedSecrets, ", "))
+	s.audit(r, a.user, "settings_update", "", true, "providers: "+in.DNSProvider+" + "+in.ProxyProvider+"; secrets changed: "+strings.Join(changedSecrets, ", "))
+	if len(removed) > 0 {
+		s.audit(r, a.user, "settings_update", "", true, "credentials removed: "+strings.Join(removed, ", "))
+	}
 	configured, _ := s.backendsConfigured()
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "configured": configured})
 }
 
-// backendCheck describes why the connection check of one backend failed.
-type backendCheck struct {
-	Code   string   `json:"code"`
-	Detail string   `json:"detail,omitempty"`
-	Fields []string `json:"fields"` // form fields to highlight
-}
-
 type settingsCheckError struct {
-	Error  string                   `json:"error"`
-	Checks map[string]*backendCheck `json:"checks"`
-}
-
-// checkBackends tests Pi-hole and NPM with the submitted settings (stored
-// secrets are used where the form left a secret unchanged). It returns the
-// failed checks keyed by backend; an empty map means both succeeded.
-func (s *Server) checkBackends(ctx context.Context, in *settingsUpdate) (map[string]*backendCheck, error) {
-	secret := func(p *string, key string) (string, error) {
-		if p != nil {
-			return *p, nil
-		}
-		return s.store.Secret(key)
-	}
-	piholePW, err := secret(in.PiholePassword, kPiholePassword)
-	if err != nil {
-		return nil, err
-	}
-	npmPW, err := secret(in.NPMPassword, kNPMPassword)
-	if err != nil {
-		return nil, err
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, backendTimeout)
-	defer cancel()
-
-	var mu sync.Mutex
-	var wg sync.WaitGroup
-	result := map[string]*backendCheck{}
-	fail := func(backend string, c *backendCheck) {
-		if c.Fields == nil {
-			c.Fields = []string{}
-		}
-		mu.Lock()
-		result[backend] = c
-		mu.Unlock()
-	}
-
-	if missing := missingFields(map[string]string{"piholeUrl": in.PiholeURL, "piholePassword": piholePW}); len(missing) > 0 {
-		fail("pihole", &backendCheck{Code: "required_missing", Fields: missing})
-	} else {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			ph, err := newPiholeClient(in.PiholeURL, piholePW, in.PiholeCA)
-			if err == nil {
-				defer ph.Logout(context.Background())
-				_, err = ph.ListHosts(ctx)
-			}
-			if err != nil {
-				fail("pihole", backendFailure("pihole", err, "piholeUrl", "piholePassword", "piholeCaPem"))
-			}
-		}()
-	}
-
-	if missing := missingFields(map[string]string{"npmUrl": in.NPMURL, "npmEmail": in.NPMEmail, "npmPassword": npmPW, "npmTargetIp": in.NPMTargetIP}); len(missing) > 0 {
-		fail("npm", &backendCheck{Code: "required_missing", Fields: missing})
-	} else {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			nc, err := newNPMClient(in.NPMURL, in.NPMEmail, npmPW, in.NPMCA)
-			if err == nil {
-				_, err = nc.ListProxyHosts(ctx)
-			}
-			if err != nil {
-				fail("npm", backendFailure("npm", err, "npmUrl", "npmPassword", "npmCaPem"))
-			}
-		}()
-	}
-	wg.Wait()
-	return result, nil
-}
-
-// missingFields returns the names of empty values in stable order.
-func missingFields(m map[string]string) []string {
-	order := []string{"piholeUrl", "piholePassword", "npmUrl", "npmEmail", "npmPassword", "npmTargetIp"}
-	out := []string{}
-	for _, k := range order {
-		if v, ok := m[k]; ok && strings.TrimSpace(v) == "" {
-			out = append(out, k)
-		}
-	}
-	return out
-}
-
-// backendFailure maps a backend error to an error code (same codes as the
-// test endpoint) and the form fields most likely responsible.
-func backendFailure(backend string, err error, urlField, pwField, caField string) *backendCheck {
-	switch {
-	case errors.Is(err, pihole.ErrAuth), errors.Is(err, npm.ErrAuth):
-		f := []string{pwField}
-		if backend == "npm" {
-			f = []string{"npmEmail", pwField}
-		}
-		return &backendCheck{Code: backend + "_auth_failed", Detail: err.Error(), Fields: f}
-	case errors.Is(err, npm.Err2FA):
-		return &backendCheck{Code: "npm_2fa_enabled", Fields: []string{"npmEmail"}}
-	case errors.Is(err, httpx.ErrNotHTTPS):
-		return &backendCheck{Code: "https_required", Fields: []string{urlField}}
-	}
-	fields := []string{urlField}
-	if strings.Contains(strings.ToLower(err.Error()), "certificate") {
-		fields = append(fields, caField)
-	}
-	return &backendCheck{Code: backend + "_error", Detail: err.Error(), Fields: fields}
+	Error  string          `json:"error"`
+	Checks []*backendCheck `json:"checks"`
 }
 
 // validateSettings returns an error code and the offending field.
 func (s *Server) validateSettings(in *settingsUpdate) (string, string) {
+	if findProvider(dnsProviders, in.DNSProvider) == nil {
+		return "invalid_provider", "dnsProvider"
+	}
+	if findProvider(proxyProviders, in.ProxyProvider) == nil {
+		return "invalid_provider", "proxyProvider"
+	}
 	for _, f := range []struct{ name, val string }{{"piholeUrl", in.PiholeURL}, {"npmUrl", in.NPMURL}} {
 		if f.val == "" {
 			continue
@@ -458,7 +442,7 @@ func (s *Server) validateSettings(in *settingsUpdate) (string, string) {
 	return "", ""
 }
 
-// handleTestSettings tests the stored connection to pihole, npm or oidc.
+// handleTestSettings tests the stored connection of a selected provider or oidc.
 func (s *Server) handleTestSettings(w http.ResponseWriter, r *http.Request, a *authCtx) {
 	st, err := s.loadSettings()
 	if err != nil {
@@ -469,63 +453,39 @@ func (s *Server) handleTestSettings(w http.ResponseWriter, r *http.Request, a *a
 	defer cancel()
 
 	target := r.PathValue("target")
-	var result map[string]any
-	switch target {
-	case "pihole":
-		ph, err := s.piholeClient(st)
-		if err != nil {
-			writeBackendError(w, "pihole", err)
-			return
-		}
-		defer ph.Logout(context.Background())
-		hosts, err := ph.ListHosts(ctx)
-		if err != nil {
-			writeBackendError(w, "pihole", err)
-			return
-		}
-		result = map[string]any{"ok": true, "count": len(hosts)}
-	case "npm":
-		nc, err := s.npmClient(st)
-		if err != nil {
-			writeBackendError(w, "npm", err)
-			return
-		}
-		hosts, err := nc.ListProxyHosts(ctx)
-		if err != nil {
-			writeBackendError(w, "npm", err)
-			return
-		}
-		result = map[string]any{"ok": true, "count": len(hosts)}
-	case "oidc":
-		if s.desktop() {
-			writeError(w, http.StatusNotFound, "not_found")
-			return
-		}
+	result := map[string]any{"ok": true}
+	switch {
+	case target == "oidc" && !s.desktop():
 		if _, err := s.oidc.client(ctx, s, st); err != nil {
 			writeError(w, http.StatusBadGateway, "oidc_error", err.Error())
 			return
 		}
-		result = map[string]any{"ok": true}
+	case target != "" && target == st.DNSProvider:
+		n := 0
+		c, err := s.dnsClient(st)
+		if err == nil {
+			n, err = countDNS(ctx, c)
+		}
+		if err != nil {
+			writeBackendError(w, target, err)
+			return
+		}
+		result["count"] = n
+	case target != "" && target == st.ProxyProvider:
+		n := 0
+		c, err := s.proxyClient(st)
+		if err == nil {
+			n, err = countProxy(ctx, c)
+		}
+		if err != nil {
+			writeBackendError(w, target, err)
+			return
+		}
+		result["count"] = n
 	default:
 		writeError(w, http.StatusNotFound, "not_found")
 		return
 	}
 	s.audit(r, a.user, "settings_test", target, true, "")
 	writeJSON(w, http.StatusOK, result)
-}
-
-// writeBackendError maps backend errors to stable error codes.
-func writeBackendError(w http.ResponseWriter, backend string, err error) {
-	switch {
-	case errors.Is(err, errNotConfigured):
-		writeError(w, http.StatusConflict, backend+"_not_configured")
-	case errors.Is(err, pihole.ErrAuth), errors.Is(err, npm.ErrAuth):
-		writeError(w, http.StatusBadGateway, backend+"_auth_failed", err.Error())
-	case errors.Is(err, npm.Err2FA):
-		writeError(w, http.StatusBadGateway, "npm_2fa_enabled")
-	case errors.Is(err, httpx.ErrNotHTTPS):
-		writeError(w, http.StatusBadGateway, "https_required")
-	default:
-		writeError(w, http.StatusBadGateway, backend+"_error", err.Error())
-	}
 }

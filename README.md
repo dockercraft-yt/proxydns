@@ -67,7 +67,7 @@ docker logs proxydns      # zeigt den Einrichtungscode
 ```
 
 Dann `http://<server>:8080` öffnen, Einrichtungscode und ersten Admin eingeben und anschließend
-die Verbindungen zu Pi-hole und NPM eintragen (siehe [Pi-hole und NPM vorbereiten](#pi-hole-und-npm-vorbereiten)).
+im Assistenten (DNS → Proxy → Prüfung) Pi-hole und NPM auswählen und verbinden (siehe [Pi-hole und NPM vorbereiten](#pi-hole-und-npm-vorbereiten)).
 
 > [!IMPORTANT]
 > **Passphrase gut aufbewahren!** Ohne sie startet die App nicht mehr, weil die gespeicherten

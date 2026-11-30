@@ -11,14 +11,18 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/pquerna/otp/totp"
 
 	"proxydns/internal/config"
+	"proxydns/internal/pihole"
+	"proxydns/internal/provider"
 	"proxydns/internal/secure"
 	"proxydns/internal/store"
 )
@@ -236,7 +240,7 @@ func (e *env) adminClient(t *testing.T) *client {
 
 func (e *env) configure(t *testing.T, c *client, extra map[string]any) {
 	s := map[string]any{
-		"piholeUrl": e.beURL, "piholePassword": "pihole-app-pw", "piholeCaPem": e.caPEM,
+		"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholePassword": "pihole-app-pw", "piholeCaPem": e.caPEM,
 		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmPassword": "npm-pw", "npmCaPem": e.caPEM,
 		"npmTargetIp": "192.168.1.5", "allowedDomains": "home.lan",
 	}
@@ -245,6 +249,14 @@ func (e *env) configure(t *testing.T, c *client, extra map[string]any) {
 	}
 	st, out := c.do("PUT", "/api/settings", s)
 	expect(t, st, out, 200, "")
+}
+
+func checksByProvider(out map[string]any) map[string]any {
+	m := map[string]any{}
+	for _, c := range out["checks"].([]any) {
+		m[c.(map[string]any)["provider"].(string)] = c
+	}
+	return m
 }
 
 func validEntry() map[string]any {
@@ -308,9 +320,9 @@ func TestAuthAndCSRF(t *testing.T) {
 func TestSettingsRequireHTTPS(t *testing.T) {
 	e := newEnv(t)
 	c := e.adminClient(t)
-	st, out := c.do("PUT", "/api/settings", map[string]any{"piholeUrl": "http://pi.hole"})
+	st, out := c.do("PUT", "/api/settings", map[string]any{"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": "http://pi.hole"})
 	expect(t, st, out, 400, "https_required")
-	st, out = c.do("PUT", "/api/settings", map[string]any{"npmCaPem": "garbage"})
+	st, out = c.do("PUT", "/api/settings", map[string]any{"dnsProvider": "pihole", "proxyProvider": "npm", "npmCaPem": "garbage"})
 	expect(t, st, out, 400, "invalid_ca_pem")
 
 	e.configure(t, c, nil)
@@ -349,12 +361,12 @@ func TestSetupModeUntilBackendsConfigured(t *testing.T) {
 
 	// incomplete configuration (NPM password missing) is rejected
 	st, out = c.do("PUT", "/api/settings", map[string]any{
-		"piholeUrl": e.beURL, "piholePassword": "pihole-app-pw", "piholeCaPem": e.caPEM,
+		"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholePassword": "pihole-app-pw", "piholeCaPem": e.caPEM,
 		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmTargetIp": "192.168.1.5", "npmCaPem": e.caPEM,
 	})
 	expect(t, st, out, 422, "settings_check_failed")
-	checks := out["checks"].(map[string]any)
-	if _, ok := checks["pihole"]; ok {
+	checks := checksByProvider(out)
+	if checks["pihole"].(map[string]any)["ok"] != true {
 		t.Fatalf("pihole should pass: %v", checks)
 	}
 	npmCheck := checks["npm"].(map[string]any)
@@ -364,11 +376,11 @@ func TestSetupModeUntilBackendsConfigured(t *testing.T) {
 
 	// wrong credentials are rejected and nothing is stored
 	st, out = c.do("PUT", "/api/settings", map[string]any{
-		"piholeUrl": e.beURL, "piholePassword": "wrong", "piholeCaPem": e.caPEM,
+		"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholePassword": "wrong", "piholeCaPem": e.caPEM,
 		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmPassword": "wrong", "npmTargetIp": "192.168.1.5", "npmCaPem": e.caPEM,
 	})
 	expect(t, st, out, 422, "settings_check_failed")
-	checks = out["checks"].(map[string]any)
+	checks = checksByProvider(out)
 	if checks["pihole"].(map[string]any)["code"] != "pihole_auth_failed" || checks["npm"].(map[string]any)["code"] != "npm_auth_failed" {
 		t.Fatalf("unexpected checks: %v", checks)
 	}
@@ -391,7 +403,7 @@ func TestSetupModeUntilBackendsConfigured(t *testing.T) {
 
 	// later changes are checked as well: a wrong password keeps the old config
 	st, out = c.do("PUT", "/api/settings", map[string]any{
-		"piholeUrl": e.beURL, "piholePassword": "wrong", "piholeCaPem": e.caPEM,
+		"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholePassword": "wrong", "piholeCaPem": e.caPEM,
 		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmTargetIp": "192.168.1.5", "npmCaPem": e.caPEM,
 	})
 	expect(t, st, out, 422, "settings_check_failed")
@@ -399,15 +411,243 @@ func TestSetupModeUntilBackendsConfigured(t *testing.T) {
 	expect(t, st, out, 200, "")
 }
 
+func TestCheckSettingsStoresNothing(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	body := map[string]any{
+		"dnsProvider": "pihole", "proxyProvider": "npm",
+		"piholeUrl": e.beURL, "piholePassword": "pihole-app-pw", "piholeCaPem": e.caPEM,
+		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmPassword": "wrong", "npmCaPem": e.caPEM, "npmTargetIp": "192.168.1.5",
+	}
+	// one backend fails, the other one is still reported as ok
+	st, out := c.do("POST", "/api/settings/check", body)
+	expect(t, st, out, 200, "")
+	checks := checksByProvider(out)
+	if out["ok"] != false || checks["pihole"].(map[string]any)["ok"] != true || checks["npm"].(map[string]any)["code"] != "npm_auth_failed" {
+		t.Fatalf("unexpected result: %v", out)
+	}
+	body["npmPassword"] = "npm-pw"
+	st, out = c.do("POST", "/api/settings/check", body)
+	expect(t, st, out, 200, "")
+	if out["ok"] != true {
+		t.Fatalf("check should pass: %v", out)
+	}
+	e.backend.mu.Lock()
+	if e.backend.piholeLogins != e.backend.piholeLogouts {
+		t.Error("pihole sessions leaked")
+	}
+	e.backend.mu.Unlock()
+	st, out = c.do("GET", "/api/settings", nil)
+	expect(t, st, out, 200, "")
+	if out["piholeUrl"] != "" || out["dnsProvider"] != "" || out["piholePasswordSet"] != false {
+		t.Fatalf("check must not store anything: %v", out)
+	}
+	st, out = c.do("GET", "/api/entries", nil)
+	expect(t, st, out, 409, "setup_incomplete")
+
+	// CSRF header, CSRF token and an admin session are required
+	st, out = c.do("POST", "/api/settings/check", body, "X-ProxyDNS-Request", "")
+	expect(t, st, out, 403, "csrf")
+	st, out = c.do("POST", "/api/settings/check", body, "X-CSRF-Token", "")
+	expect(t, st, out, 403, "csrf")
+	st, out = newClient(t, e.ts.URL).do("POST", "/api/settings/check", body)
+	expect(t, st, out, 401, "unauthorized")
+	e.configure(t, c, nil)
+	st, out = c.do("POST", "/api/users", map[string]string{"username": "bob", "password": "bob-password-123", "role": "user"})
+	expect(t, st, out, 201, "")
+	bob := newClient(t, e.ts.URL)
+	st, out = bob.do("POST", "/api/auth/login", map[string]string{"username": "bob", "password": "bob-password-123"})
+	expect(t, st, out, 200, "")
+	st, out = bob.do("POST", "/api/settings/check", body)
+	expect(t, st, out, 403, "forbidden")
+}
+
+func TestUnavailableProviderRejected(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	for _, p := range [][2]string{{"", "npm"}, {"adguard", "npm"}, {"pihole", "zoraxy"}, {"npm", "pihole"}} {
+		b := map[string]any{"dnsProvider": p[0], "proxyProvider": p[1]}
+		st, out := c.do("POST", "/api/settings/check", b)
+		expect(t, st, out, 400, "invalid_provider")
+		st, out = c.do("PUT", "/api/settings", b)
+		expect(t, st, out, 400, "invalid_provider")
+	}
+}
+
+// Installations configured before the provider selection existed stay usable.
+func TestLegacyConfigurationUsesPiholeAndNPM(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	e.configure(t, c, nil)
+	if err := e.store.SaveSettings(map[string]string{kDNSProvider: "", kProxyProvider: ""}, nil); err != nil {
+		t.Fatal(err)
+	}
+	st, out := c.do("GET", "/api/settings", nil)
+	expect(t, st, out, 200, "")
+	if out["dnsProvider"] != "pihole" || out["proxyProvider"] != "npm" {
+		t.Fatalf("legacy providers: %v", out)
+	}
+	st, out = c.do("POST", "/api/entries", validEntry())
+	expect(t, st, out, 201, "")
+}
+
+// A stored password must never be sent to a changed URL.
+func TestChangedURLRequiresPassword(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	e.configure(t, c, nil)
+	var hits atomic.Int32
+	other := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits.Add(1) }))
+	defer other.Close()
+	otherCA := string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: other.Certificate().Raw}))
+	for _, p := range []string{"pihole", "npm"} {
+		b := map[string]any{
+			"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholeCaPem": e.caPEM,
+			"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmCaPem": e.caPEM, "npmTargetIp": "192.168.1.5",
+		}
+		// same target (trailing slash): the stored password is used
+		b[p+"Url"] = e.beURL + "/"
+		st, out := c.do("POST", "/api/settings/check", b)
+		expect(t, st, out, 200, "")
+		if out["ok"] != true {
+			t.Fatalf("unchanged URL: %v", out)
+		}
+		b[p+"Url"], b[p+"CaPem"] = other.URL, otherCA
+		st, out = c.do("POST", "/api/settings/check", b)
+		expect(t, st, out, 200, "")
+		got := checksByProvider(out)[p].(map[string]any)
+		if got["code"] != "password_reentry_required" || got["fields"].([]any)[0] != p+"Password" {
+			t.Fatalf("check: %v", got)
+		}
+		st, out = c.do("PUT", "/api/settings", b)
+		expect(t, st, out, 422, "settings_check_failed")
+		if n := hits.Load(); n != 0 {
+			t.Fatalf("%s: changed target was contacted %d times", p, n)
+		}
+		// a newly entered password may be sent
+		b[p+"Password"] = "x"
+		st, out = c.do("POST", "/api/settings/check", b)
+		expect(t, st, out, 200, "")
+		if hits.Swap(0) == 0 {
+			t.Fatalf("%s: target not contacted with a new password", p)
+		}
+	}
+}
+
+// A stored password must not be used with a changed CA certificate.
+func TestChangedCARequiresPassword(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	e.configure(t, c, nil)
+	for _, p := range []string{"pihole", "npm"} {
+		for _, tc := range []struct {
+			ca, pw string
+			ok     bool
+		}{
+			{strings.ReplaceAll(e.caPEM, "\n", "\r\n"), "", true}, // line endings only
+			{e.caPEM + e.caPEM, "", false},                        // added CA
+			{"", "", false},                                       // removed CA
+			{e.caPEM + e.caPEM, map[string]string{"pihole": "pihole-app-pw", "npm": "npm-pw"}[p], true},
+		} {
+			b := map[string]any{
+				"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholeCaPem": e.caPEM,
+				"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmCaPem": e.caPEM, "npmTargetIp": "192.168.1.5",
+			}
+			b[p+"CaPem"] = tc.ca
+			if tc.pw != "" {
+				b[p+"Password"] = tc.pw
+			}
+			st, out := c.do("POST", "/api/settings/check", b)
+			expect(t, st, out, 200, "")
+			got := checksByProvider(out)[p].(map[string]any)
+			if got["ok"] != tc.ok || (!tc.ok && got["code"] != "password_reentry_required") {
+				t.Fatalf("%s: %v", p, got)
+			}
+			if !tc.ok {
+				st, out = c.do("PUT", "/api/settings", b)
+				expect(t, st, out, 422, "settings_check_failed")
+			}
+		}
+	}
+}
+
+// The stored OIDC client secret must not be used with a changed issuer.
+func TestChangedIssuerRequiresClientSecret(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	const redirect = "https://proxydns.home.lan/api/auth/oidc/callback"
+	e.configure(t, c, map[string]any{"oidcIssuer": "https://idp.home.lan/", "oidcClientId": "id", "oidcClientSecret": "s1", "oidcRedirectUrl": redirect})
+	body := func(issuer string, enabled bool) map[string]any {
+		return map[string]any{
+			"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholeCaPem": e.caPEM,
+			"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmCaPem": e.caPEM, "npmTargetIp": "192.168.1.5",
+			"oidcIssuer": issuer, "oidcEnabled": enabled, "oidcClientId": "id", "oidcRedirectUrl": redirect,
+		}
+	}
+	save := func(b map[string]any, status int, code string) {
+		t.Helper()
+		st, out := c.do("PUT", "/api/settings", b)
+		expect(t, st, out, status, code)
+	}
+	save(body("https://idp.home.lan/", true), 200, "")
+	for _, enabled := range []bool{true, false} {
+		save(body("https://other.example/", enabled), 400, "oidc_secret_reentry_required")
+	}
+	// clearing the issuer first does not bypass the rule
+	save(body("", false), 200, "")
+	save(body("https://other.example/", true), 400, "oidc_secret_reentry_required")
+	b := body("https://other.example/", true)
+	b["oidcClientSecret"] = "s2"
+	save(b, 200, "")
+	if v, _ := e.store.Secret(kOIDCClientSecret); v != "s2" {
+		t.Fatalf("client secret = %q", v)
+	}
+}
+
+func TestSwitchingProviderRemovesCredentials(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	orig := dnsProviders
+	t.Cleanup(func() { dnsProviders = orig })
+	dnsProviders = append(slices.Clone(orig), &providerDef{
+		ID: "other", Name: "Other",
+		url: fieldRef{"other.url", "otherUrl"}, password: fieldRef{"other.password", "otherPassword"}, ca: fieldRef{"other.ca_pem", "otherCaPem"},
+		openDNS: func(cc connConfig, hc *http.Client) (provider.DNS, error) { return pihole.New(cc.url, cc.password, hc) },
+	})
+	pw := "other-secret"
+	if err := e.store.SaveSettings(map[string]string{kDNSProvider: "other", "other.url": "https://other", "other.ca_pem": "x"}, map[string]*string{"other.password": &pw}); err != nil {
+		t.Fatal(err)
+	}
+	// a failed save must not remove anything
+	st, out := c.do("PUT", "/api/settings", map[string]any{"dnsProvider": "pihole", "proxyProvider": "npm"})
+	expect(t, st, out, 422, "settings_check_failed")
+	if ok, _ := e.store.HasSecret("other.password"); !ok {
+		t.Fatal("credentials removed by a failed save")
+	}
+	e.configure(t, c, nil)
+	if ok, _ := e.store.HasSecret("other.password"); ok {
+		t.Fatal("credentials of the deselected provider are still stored")
+	}
+	m, _ := e.store.Settings()
+	if m["other.url"] != "" || m["other.ca_pem"] != "" || m[kPiholeURL] == "" || m[kNPMURL] == "" {
+		t.Fatalf("settings: %v", m)
+	}
+	for _, k := range []string{kPiholePassword, kNPMPassword} {
+		if ok, _ := e.store.HasSecret(k); !ok {
+			t.Fatalf("%s lost", k)
+		}
+	}
+}
+
 func TestUntrustedCertificateRejected(t *testing.T) {
 	e := newEnv(t)
 	c := e.adminClient(t)
 	st, out := c.do("PUT", "/api/settings", map[string]any{
-		"piholeUrl": e.beURL, "piholePassword": "pihole-app-pw",
+		"dnsProvider": "pihole", "proxyProvider": "npm", "piholeUrl": e.beURL, "piholePassword": "pihole-app-pw",
 		"npmUrl": e.beURL, "npmEmail": "api@example.com", "npmPassword": "npm-pw", "npmCaPem": e.caPEM, "npmTargetIp": "192.168.1.5",
 	})
 	expect(t, st, out, 422, "settings_check_failed")
-	ph := out["checks"].(map[string]any)["pihole"].(map[string]any)
+	ph := checksByProvider(out)["pihole"].(map[string]any)
 	if ph["code"] != "pihole_error" || !strings.Contains(ph["detail"].(string), "certificate") {
 		t.Fatalf("expected certificate error, got %v", ph)
 	}

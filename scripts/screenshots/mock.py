@@ -32,6 +32,7 @@ ENTRIES = [
 ]
 
 OPTIONS = dict(
+    dnsProvider='pihole', proxyProvider='npm',
     allowedDomains=['home.example.org'], targetIp=T, canAdvanced=True,
     certificates=[dict(id=1, name='*.home.example.org', expires='2027-02-14 08:00:00'),
                   dict(id=2, name='status.example.org', expires='2027-01-03 10:12:00')],
@@ -39,6 +40,13 @@ OPTIONS = dict(
 )
 
 SETTINGS = dict(
+    dnsProvider='pihole', proxyProvider='npm',
+    dnsProviders=[dict(id='pihole', name='Pi-hole v6', available=True),
+                  dict(id='adguard', name='AdGuard Home', available=False),
+                  dict(id='technitium', name='Technitium', available=False)],
+    proxyProviders=[dict(id='npm', name='Nginx Proxy Manager', available=True),
+                    dict(id='npmplus', name='NPMplus', available=False),
+                    dict(id='zoraxy', name='Zoraxy', available=False)],
     piholeUrl='https://pi.hole', piholePasswordSet=True, piholeCaPem='',
     npmUrl='https://npm.home.example.org', npmEmail='proxydns@home.example.org', npmPasswordSet=True,
     npmCaPem='', npmTargetIp=T, allowedDomains='home.example.org',
@@ -73,7 +81,7 @@ AUDIT = [dict(id=len(A) - i, ts=NOW - a[0], username=a[1], ip='192.168.10.' + ('
 ROUTES = {
     '/api/info': dict(mode='server', version='0.0.1-alpha', setupRequired=False, setupNeedsCode=False, oidc=dict(enabled=False)),
     '/api/auth/me': dict(user=USER, configured=True, csrf='x'),
-    '/api/entries': dict(entries=ENTRIES, targetIp=T, errors={}),
+    '/api/entries': dict(entries=ENTRIES, targetIp=T, dnsProvider='pihole', proxyProvider='npm', errors={}),
     '/api/entries/options': OPTIONS,
     '/api/settings': SETTINGS,
     '/api/users': [],

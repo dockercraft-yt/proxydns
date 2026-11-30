@@ -3,7 +3,6 @@ package server
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"sort"
 	"strconv"
@@ -11,8 +10,7 @@ import (
 	"sync"
 	"time"
 
-	"proxydns/internal/npm"
-	"proxydns/internal/pihole"
+	"proxydns/internal/provider"
 )
 
 // ---- listing ---------------------------------------------------------------
@@ -50,31 +48,31 @@ func (s *Server) handleListEntries(w http.ResponseWriter, r *http.Request, a *au
 	defer cancel()
 
 	var (
-		wg        sync.WaitGroup
-		hosts     []pihole.HostEntry
-		proxies   []npm.ProxyHost
-		piholeErr error
-		npmErr    error
+		wg       sync.WaitGroup
+		hosts    []provider.HostRecord
+		proxies  []provider.ProxyHost
+		dnsErr   error
+		proxyErr error
 	)
 	wg.Add(2)
 	go func() {
 		defer wg.Done()
-		ph, err := s.piholeClient(st)
+		dc, err := s.dnsClient(st)
 		if err != nil {
-			piholeErr = err
+			dnsErr = err
 			return
 		}
-		defer ph.Logout(context.Background())
-		hosts, piholeErr = ph.ListHosts(ctx)
+		defer dc.Logout(context.Background())
+		hosts, dnsErr = dc.ListHosts(ctx)
 	}()
 	go func() {
 		defer wg.Done()
-		nc, err := s.npmClient(st)
+		pc, err := s.proxyClient(st)
 		if err != nil {
-			npmErr = err
+			proxyErr = err
 			return
 		}
-		proxies, npmErr = nc.ListProxyHosts(ctx)
+		proxies, proxyErr = pc.ListHosts(ctx)
 	}()
 	wg.Wait()
 
@@ -99,25 +97,21 @@ func (s *Server) handleListEntries(w http.ResponseWriter, r *http.Request, a *au
 	}
 	for _, p := range proxies {
 		dto := &proxyDTO{
-			ID:            int(p.ID),
+			ID:            p.ID,
 			ForwardScheme: p.ForwardScheme,
 			ForwardHost:   p.ForwardHost,
-			ForwardPort:   int(p.ForwardPort),
-			SSLForced:     bool(p.SSLForced),
-			HTTP2:         bool(p.HTTP2Support),
-			HSTS:          bool(p.HSTSEnabled),
-			Websocket:     bool(p.AllowWebsocketUpgrade),
-			BlockExploits: bool(p.BlockExploits),
-			Caching:       bool(p.CachingEnabled),
-			Enabled:       bool(p.Enabled),
+			ForwardPort:   p.ForwardPort,
+			Certificate:   p.Certificate,
+			AccessList:    p.AccessList,
+			SSLForced:     p.SSLForced,
+			HTTP2:         p.HTTP2,
+			HSTS:          p.HSTS,
+			Websocket:     p.Websocket,
+			BlockExploits: p.BlockExploits,
+			Caching:       p.Caching,
+			Enabled:       p.Enabled,
 		}
-		if p.Certificate != nil && p.CertificateID > 0 {
-			dto.Certificate = certName(*p.Certificate)
-		}
-		if p.AccessList != nil && p.AccessListID > 0 {
-			dto.AccessList = p.AccessList.Name
-		}
-		for _, d := range p.DomainNames {
+		for _, d := range p.Domains {
 			get(d).Proxy = dto
 		}
 	}
@@ -127,13 +121,16 @@ func (s *Server) handleListEntries(w http.ResponseWriter, r *http.Request, a *au
 	}
 	sort.Slice(entries, func(i, j int) bool { return entries[i].Domain < entries[j].Domain })
 
-	resp := map[string]any{"entries": entries, "targetIp": st.NPMTargetIP}
-	errs := map[string]map[string]string{}
-	if piholeErr != nil {
-		errs["pihole"] = backendErrorInfo("pihole", piholeErr)
+	resp := map[string]any{
+		"entries": entries, "targetIp": st.NPMTargetIP,
+		"dnsProvider": st.DNSProvider, "proxyProvider": st.ProxyProvider,
 	}
-	if npmErr != nil {
-		errs["npm"] = backendErrorInfo("npm", npmErr)
+	errs := map[string]map[string]string{}
+	if dnsErr != nil {
+		errs[st.DNSProvider] = backendErrorInfo(st.DNSProvider, dnsErr)
+	}
+	if proxyErr != nil {
+		errs[st.ProxyProvider] = backendErrorInfo(st.ProxyProvider, proxyErr)
 	}
 	if len(errs) > 0 {
 		resp["errors"] = errs
@@ -142,23 +139,12 @@ func (s *Server) handleListEntries(w http.ResponseWriter, r *http.Request, a *au
 }
 
 func backendErrorInfo(backend string, err error) map[string]string {
-	switch {
-	case errors.Is(err, errNotConfigured):
-		return map[string]string{"code": backend + "_not_configured"}
-	case errors.Is(err, pihole.ErrAuth), errors.Is(err, npm.ErrAuth):
-		return map[string]string{"code": backend + "_auth_failed", "detail": err.Error()}
-	case errors.Is(err, npm.Err2FA):
-		return map[string]string{"code": "npm_2fa_enabled"}
-	default:
-		return map[string]string{"code": backend + "_error", "detail": err.Error()}
+	code, detail := backendErrorCode(backend, err)
+	info := map[string]string{"code": code}
+	if detail != "" {
+		info["detail"] = detail
 	}
-}
-
-func certName(c npm.Certificate) string {
-	if c.NiceName != "" {
-		return c.NiceName
-	}
-	return strings.Join(c.DomainNames, ", ")
+	return info
 }
 
 // ---- options for the creation form ----------------------------------------
@@ -177,34 +163,36 @@ func (s *Server) handleEntryOptions(w http.ResponseWriter, r *http.Request, a *a
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), backendTimeout)
 	defer cancel()
-	nc, err := s.npmClient(st)
+	pc, err := s.proxyClient(st)
 	if err != nil {
-		writeBackendError(w, "npm", err)
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
-	certs, err := nc.ListCertificates(ctx)
+	certs, err := pc.ListCertificates(ctx)
 	if err != nil {
-		writeBackendError(w, "npm", err)
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
-	lists, err := nc.ListAccessLists(ctx)
+	lists, err := pc.ListAccessLists(ctx)
 	if err != nil {
-		writeBackendError(w, "npm", err)
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 	certOpts := make([]optionDTO, 0, len(certs))
 	for _, c := range certs {
-		certOpts = append(certOpts, optionDTO{ID: int(c.ID), Name: certName(c), Expires: c.ExpiresOn})
+		certOpts = append(certOpts, optionDTO{ID: c.ID, Name: c.Name, Expires: c.Expires})
 	}
 	listOpts := make([]optionDTO, 0, len(lists))
 	for _, l := range lists {
-		listOpts = append(listOpts, optionDTO{ID: int(l.ID), Name: l.Name})
+		listOpts = append(listOpts, optionDTO{ID: l.ID, Name: l.Name})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"certificates":   certOpts,
 		"accessLists":    listOpts,
 		"targetIp":       st.NPMTargetIP,
 		"allowedDomains": st.AllowedDomains,
+		"dnsProvider":    st.DNSProvider,
+		"proxyProvider":  st.ProxyProvider,
 		"canAdvanced":    a.user.IsAdmin(),
 	})
 }
@@ -310,34 +298,27 @@ func validateEntry(in *entryInput, isAdmin bool, allowed []string) (string, stri
 	return "", ""
 }
 
-func (in *entryInput) toNPM() npm.ProxyHostInput {
-	locs := make([]npm.Location, 0, len(in.Locations))
+func (in *entryInput) toProxyHost() provider.ProxyHostInput {
+	locs := make([]provider.Location, 0, len(in.Locations))
 	for _, l := range in.Locations {
-		locs = append(locs, npm.Location{
-			Path:           l.Path,
-			ForwardScheme:  l.ForwardScheme,
-			ForwardHost:    l.ForwardHost,
-			ForwardPort:    l.ForwardPort,
-			AdvancedConfig: l.AdvancedConfig,
-		})
+		locs = append(locs, provider.Location(l))
 	}
-	return npm.ProxyHostInput{
-		DomainNames:           []string{in.Domain},
-		ForwardScheme:         in.ForwardScheme,
-		ForwardHost:           in.ForwardHost,
-		ForwardPort:           in.ForwardPort,
-		CertificateID:         in.CertificateID,
-		SSLForced:             in.SSLForced,
-		HSTSEnabled:           in.HSTSEnabled,
-		HSTSSubdomains:        in.HSTSSubdomains,
-		HTTP2Support:          in.HTTP2Support,
-		BlockExploits:         in.BlockExploits,
-		CachingEnabled:        in.CachingEnabled,
-		AllowWebsocketUpgrade: in.Websocket,
-		AccessListID:          in.AccessListID,
-		AdvancedConfig:        in.AdvancedConfig,
-		Locations:             locs,
-		Meta:                  map[string]any{"letsencrypt_agree": false, "dns_challenge": false},
+	return provider.ProxyHostInput{
+		Domain:         in.Domain,
+		ForwardScheme:  in.ForwardScheme,
+		ForwardHost:    in.ForwardHost,
+		ForwardPort:    in.ForwardPort,
+		CertificateID:  in.CertificateID,
+		AccessListID:   in.AccessListID,
+		SSLForced:      in.SSLForced,
+		HTTP2:          in.HTTP2Support,
+		HSTS:           in.HSTSEnabled,
+		HSTSSubdomains: in.HSTSSubdomains,
+		Websocket:      in.Websocket,
+		BlockExploits:  in.BlockExploits,
+		Caching:        in.CachingEnabled,
+		AdvancedConfig: in.AdvancedConfig,
+		Locations:      locs,
 	}
 }
 
@@ -390,30 +371,30 @@ func (s *Server) handleCreateEntry(w http.ResponseWriter, r *http.Request, a *au
 	ctx, cancel := context.WithTimeout(context.Background(), 2*backendTimeout)
 	defer cancel()
 
-	ph, err := s.piholeClient(st)
+	dc, err := s.dnsClient(st)
 	if err != nil {
-		writeBackendError(w, "pihole", err)
+		writeBackendError(w, st.DNSProvider, err)
 		return
 	}
-	nc, err := s.npmClient(st)
+	pc, err := s.proxyClient(st)
 	if err != nil {
-		writeBackendError(w, "npm", err)
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 	// Log in to both systems before changing anything.
-	if err := ph.Login(ctx); err != nil {
-		writeBackendError(w, "pihole", err)
+	if err := dc.Login(ctx); err != nil {
+		writeBackendError(w, st.DNSProvider, err)
 		return
 	}
-	defer ph.Logout(context.Background())
-	if err := nc.Login(ctx); err != nil {
-		writeBackendError(w, "npm", err)
+	defer dc.Logout(context.Background())
+	if err := pc.Login(ctx); err != nil {
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 
-	hosts, err := ph.ListHosts(ctx)
+	hosts, err := dc.ListHosts(ctx)
 	if err != nil {
-		writeBackendError(w, "pihole", err)
+		writeBackendError(w, st.DNSProvider, err)
 		return
 	}
 	for _, h := range hosts {
@@ -424,13 +405,13 @@ func (s *Server) handleCreateEntry(w http.ResponseWriter, r *http.Request, a *au
 			}
 		}
 	}
-	proxies, err := nc.ListProxyHosts(ctx)
+	proxies, err := pc.ListHosts(ctx)
 	if err != nil {
-		writeBackendError(w, "npm", err)
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 	for _, p := range proxies {
-		for _, d := range p.DomainNames {
+		for _, d := range p.Domains {
 			if strings.EqualFold(d, in.Domain) {
 				writeError(w, http.StatusConflict, "proxy_exists")
 				return
@@ -441,33 +422,33 @@ func (s *Server) handleCreateEntry(w http.ResponseWriter, r *http.Request, a *au
 	details := in.auditDetails(st.NPMTargetIP)
 
 	// Step 1: DNS record.
-	if err := ph.AddHost(ctx, st.NPMTargetIP, in.Domain); err != nil {
-		s.audit(r, a.user, "entry_create", in.Domain, false, "pihole: "+err.Error())
-		writeBackendError(w, "pihole", err)
+	if err := dc.AddHost(ctx, st.NPMTargetIP, in.Domain); err != nil {
+		s.audit(r, a.user, "entry_create", in.Domain, false, st.DNSProvider+": "+err.Error())
+		writeBackendError(w, st.DNSProvider, err)
 		return
 	}
 
 	// Step 2: proxy host; roll back step 1 on failure.
-	created, err := nc.CreateProxyHost(ctx, in.toNPM())
+	proxyID, err := pc.CreateHost(ctx, in.toProxyHost())
 	if err != nil {
 		rbCtx, rbCancel := context.WithTimeout(context.Background(), backendTimeout)
 		defer rbCancel()
-		rbErr := ph.DeleteHost(rbCtx, st.NPMTargetIP, in.Domain)
+		rbErr := dc.DeleteHost(rbCtx, st.NPMTargetIP, in.Domain)
 		if rbErr != nil {
-			s.audit(r, a.user, "entry_create", in.Domain, false, "npm: "+err.Error()+"; ROLLBACK FAILED: "+rbErr.Error())
+			s.audit(r, a.user, "entry_create", in.Domain, false, st.ProxyProvider+": "+err.Error()+"; ROLLBACK FAILED: "+rbErr.Error())
 			s.log.Error("rollback of DNS record failed", "domain", in.Domain, "err", rbErr)
 			writeError(w, http.StatusBadGateway, "rollback_failed", err.Error()+" / "+rbErr.Error())
 			return
 		}
-		s.audit(r, a.user, "entry_create", in.Domain, false, "npm: "+err.Error()+"; DNS record rolled back")
-		writeBackendError(w, "npm", err)
+		s.audit(r, a.user, "entry_create", in.Domain, false, st.ProxyProvider+": "+err.Error()+"; DNS record rolled back")
+		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 
 	s.audit(r, a.user, "entry_create", in.Domain, true, details)
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"domain":  in.Domain,
-		"proxyId": int(created.ID),
+		"proxyId": proxyID,
 		"dnsIp":   st.NPMTargetIP,
 		"created": time.Now().Unix(),
 	})

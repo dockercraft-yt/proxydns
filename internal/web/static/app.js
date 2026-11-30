@@ -11,7 +11,8 @@
     csrf: '',         // session-bound CSRF token (server mode)
     token: '',        // bearer token (desktop mode, kept in memory only)
     mfaPending: false,
-    configured: false, // Pi-hole + NPM set up; false = setup mode (only settings/account)
+    configured: false, // DNS + proxy set up; false = setup mode (only the wizard)
+    wizard: null,      // draft of the setup wizard (memory only)
     lang: 'de',
     dict: {},
     fallback: {},
@@ -202,7 +203,7 @@
   }
 
   function clearSession() {
-    S.user = null; S.csrf = ''; S.token = ''; S.mfaPending = false; S.configured = false;
+    S.user = null; S.csrf = ''; S.token = ''; S.mfaPending = false; S.configured = false; S.wizard = null;
   }
 
   // ------------------------------------------------------------------- i18n
@@ -239,14 +240,15 @@
   const PAGES = {
     entries: { render: pageEntries, nav: 'nav.entries' },
     new: { render: pageNew, nav: 'nav.new' },
-    settings: { render: pageSettings, nav: 'nav.settings', admin: true, setup: true },
+    settings: { render: pageSettings, nav: 'nav.settings', admin: true },
+    wizard: { render: pageWizard, admin: true, setup: true }, // no nav item
     users: { render: pageUsers, nav: 'nav.users', admin: true },
     audit: { render: pageAudit, nav: 'nav.audit', admin: true },
     account: { render: pageAccount, nav: 'nav.account' },
   };
 
-  // Pages the current user may open. In setup mode (Pi-hole/NPM not yet
-  // configured) only pages marked `setup` are reachable (admins: settings).
+  // Pages the current user may open. In setup mode (DNS/proxy not yet
+  // configured) only pages marked `setup` are reachable (admins: wizard).
   function allowedPages() {
     return Object.keys(PAGES).filter((k) => {
       const d = PAGES[k];
@@ -263,11 +265,12 @@
     if (!S.user) { renderTopbar(null); return pageLogin(main, params); }
     let key = page;
     if (!allowedPages().includes(key)) {
-      // setup mode: admins are kept on the settings page, users see a notice
-      key = S.configured ? 'entries' : (S.user.role === 'admin' ? 'settings' : null);
+      // setup mode: admins are kept in the wizard, users see a notice
+      key = S.configured ? 'entries' : (S.user.role === 'admin' ? 'wizard' : null);
       const target = key || 'pending';
       if (page !== target) location.replace('#/' + target);
     }
+    if (key !== 'wizard') S.wizard = null;
     renderTopbar(key || 'pending');
     const renderPage = key ? PAGES[key].render : pageSetupPending;
     main.replaceChildren(h('p', { class: 'muted', text: t('common.loading') }));
@@ -299,9 +302,9 @@
       side.replaceChildren();
       return;
     }
-    // no navigation during initial setup – the settings page is the only page
+    // no navigation during initial setup – the wizard is the only page
     const nav = S.configured
-      ? h('nav', { 'aria-label': t('nav.main') }, allowedPages().map((k) => h('a', {
+      ? h('nav', { 'aria-label': t('nav.main') }, allowedPages().filter((k) => PAGES[k].nav).map((k) => h('a', {
         href: '#/' + k, class: 'nav-item' + (k === active ? ' active' : ''), 'aria-current': k === active ? 'page' : null,
       }, h('span', { class: 'ico ico-' + k, 'aria-hidden': 'true' }), h('span', { text: t(PAGES[k].nav) }))))
       : h('p', { class: 'side-note', text: t('nav.setup_mode') });
@@ -352,7 +355,7 @@
         setSession(me);
         S.info.setupRequired = false;
         toast(t('setup.done'));
-        history.replaceState(null, '', '#/settings');
+        history.replaceState(null, '', '#/wizard');
         render();
       });
     });
@@ -424,7 +427,7 @@
     code.focus();
   }
 
-  // Shown to non-admins while Pi-hole/NPM are not configured yet.
+  // Shown to non-admins while DNS/proxy are not configured yet.
   function pageSetupPending(main) {
     main.replaceChildren(h('div', { class: 'card narrow' },
       h('h1', { text: t('pending.title') }),
@@ -440,14 +443,15 @@
     const tbody = h('tbody');
     const count = h('span', { class: 'muted small' });
 
+    const names = { dns: providerShort(data.dnsProvider), proxy: providerShort(data.proxyProvider) };
     const errors = [];
     for (const [backend, info] of Object.entries(data.errors || {})) {
-      errors.push(alertBox('err', t('entries.backend_error', { backend: backend === 'npm' ? 'NPM' : 'Pi-hole' }) + ': ' + errText({ code: info.code, detail: info.detail })));
+      errors.push(alertBox('err', t('entries.backend_error', { backend: providerShort(backend) }) + ': ' + errText({ code: info.code, detail: info.detail })));
     }
 
     function status(e) {
       if (e.proxy && e.dnsIps.length && e.pointsToNpm) return h('span', { class: 'badge ok', text: t('entries.status_ok') });
-      if (e.proxy && e.dnsIps.length) return h('span', { class: 'badge warn', text: t('entries.status_other_ip') });
+      if (e.proxy && e.dnsIps.length) return h('span', { class: 'badge warn', text: t('entries.status_other_ip', names) });
       if (e.proxy) return h('span', { class: 'badge warn', text: t('entries.status_proxy_only') });
       return h('span', { class: 'badge', text: t('entries.status_dns_only') });
     }
@@ -467,7 +471,7 @@
       }
       const scheme = p && p.certificate ? 'https://' : 'http://';
       // data-label: column name shown when the table is stacked on narrow windows
-      const L = (k) => t('entries.' + k);
+      const L = (k) => t('entries.' + k, names);
       return h('tr', {},
         h('td', { 'data-label': L('domain') }, h('a', { href: scheme + e.domain, target: '_blank', rel: 'noopener noreferrer', text: e.domain })),
         h('td', { class: 'mono nowrap', 'data-label': L('dns'), text: e.dnsIps.join(', ') || '–' }),
@@ -498,7 +502,7 @@
       h('div', { class: 'card' },
         h('div', { class: 'row' }, search, h('div', { class: 'spacer' }), count),
         h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
-          h('thead', {}, h('tr', {}, ['entries.domain', 'entries.dns', 'entries.target', 'entries.options', 'entries.status'].map((k) => h('th', { text: t(k) })))),
+          h('thead', {}, h('tr', {}, ['entries.domain', 'entries.dns', 'entries.target', 'entries.options', 'entries.status'].map((k) => h('th', { text: t(k, names) })))),
           tbody))));
   }
 
@@ -530,7 +534,7 @@
 
     const advanced = opt.canAdvanced ? h('textarea', { spellcheck: 'false', placeholder: '# nginx' }) : null;
 
-    // Route preview: request → Pi-hole (DNS) → NPM (proxy) → target.
+    // Route preview: request → DNS → proxy → target.
     const preview = h('div', { class: 'route', role: 'group', 'aria-label': t('new.route_label') });
     function updatePreview() {
       const d = domain.value.trim().toLowerCase() || '…';
@@ -541,8 +545,8 @@
       const arrow = () => h('span', { class: 'route-arrow', 'aria-hidden': 'true', text: '→' });
       preview.replaceChildren(
         step(t('new.route_request'), (cert.value !== '0' ? 'https' : 'http') + '://' + d), arrow(),
-        step('Pi-hole', d + ' → ' + (opt.targetIp || '?')), arrow(),
-        step('NPM', t(cert.value !== '0' ? 'new.route_ssl' : 'new.route_nossl')), arrow(),
+        step(providerShort(opt.dnsProvider), d + ' → ' + (opt.targetIp || '?')), arrow(),
+        step(providerShort(opt.proxyProvider), t(cert.value !== '0' ? 'new.route_ssl' : 'new.route_nossl')), arrow(),
         step(t('new.route_target'), target));
     }
     function updateSSL() {
@@ -592,7 +596,7 @@
       reqNote(),
       err,
       group(t('new.section_domain'),
-        reqField('new.domain', domain, opt.allowedDomains.length ? 'new.domain_hint_allowed' : 'new.domain_hint', { list: opt.allowedDomains.join(', ') })),
+        reqField('new.domain', domain, opt.allowedDomains.length ? 'new.domain_hint_allowed' : 'new.domain_hint', { list: opt.allowedDomains.join(', '), dns: providerShort(opt.dnsProvider), proxy: providerShort(opt.proxyProvider) })),
       group(t('new.section_target'),
         h('div', { class: 'grid2' },
           field('new.forward_scheme', scheme),
@@ -656,24 +660,316 @@
     updateSSL();
   }
 
+  // -------------------------------------------------------------- providers
+
+  // Form fields of every selectable provider. Which providers exist and which
+  // are available is decided by the server (GET /api/settings).
+  const PROVIDER_FORMS = {
+    pihole: {
+      short: 'Pi-hole',
+      fields: [
+        { key: 'piholeUrl', label: 'settings.url', type: 'text', ph: 'https://pi.hole', hint: 'settings.pihole_url_hint', req: true },
+        { key: 'piholePassword', label: 'settings.pihole_password', type: 'secret', hint: 'settings.pihole_password_hint', req: true },
+        { key: 'piholeCaPem', label: 'settings.ca_pem', type: 'pem', hint: 'settings.ca_pem_hint_pihole' },
+      ],
+    },
+    npm: {
+      short: 'NPM',
+      fields: [
+        { key: 'npmUrl', label: 'settings.url', type: 'text', ph: 'https://npm.home.lan:81', hint: 'settings.npm_url_hint', req: true },
+        { key: 'npmEmail', label: 'settings.npm_email', type: 'text', ph: 'api@home.lan', hint: 'settings.npm_email_hint', req: true },
+        { key: 'npmPassword', label: 'common.password', type: 'secret', req: true },
+        { key: 'npmCaPem', label: 'settings.ca_pem', type: 'pem', hint: 'settings.ca_pem_hint' },
+        { key: 'npmTargetIp', label: 'settings.target_ip', type: 'text', ph: '192.168.1.5', hint: 'settings.target_ip_hint', req: true },
+      ],
+    },
+  };
+  const SETTING_KEYS = ['allowedDomains', 'oidcEnabled', 'oidcIssuer', 'oidcClientId', 'oidcRedirectUrl', 'oidcButtonLabel'];
+
+  function providerShort(id) { return PROVIDER_FORMS[id] ? PROVIDER_FORMS[id].short : id; }
+
+  function secretInput(isSet) {
+    return h('input', { type: 'password', autocomplete: 'new-password', placeholder: isSet ? t('settings.secret_keep') : '' });
+  }
+
+  function secretBadge(isSet) {
+    return h('span', { class: 'badge ' + (isSet ? 'ok' : 'warn'), text: t(isSet ? 'settings.secret_set' : 'settings.secret_unset') });
+  }
+
+  /** Creates the inputs of a provider; they are registered in `inputs` by key. */
+  function providerFields(id, s, values, inputs) {
+    return PROVIDER_FORMS[id].fields.map((d) => {
+      let input;
+      if (d.type === 'secret') input = secretInput(s[d.key + 'Set']);
+      else if (d.type === 'pem') input = h('textarea', { spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----' });
+      else input = h('input', { type: 'text', placeholder: d.ph || '', spellcheck: 'false', autocomplete: 'off' });
+      input.value = values[d.key] ?? (d.type === 'secret' ? '' : s[d.key] || '');
+      inputs[d.key] = input;
+      const el = d.req ? reqField(d.label, input, d.hint) : field(d.label, input, d.hint);
+      if (d.type === 'secret') el.firstChild.append(' ', secretBadge(s[d.key + 'Set']));
+      return el;
+    });
+  }
+
+  function fieldDef(key) {
+    for (const p of Object.values(PROVIDER_FORMS)) {
+      const d = p.fields.find((x) => x.key === key);
+      if (d) return d;
+    }
+    return null;
+  }
+
+  /** Text of a failed connection check. */
+  function checkText(c) {
+    return c.code === 'required_missing'
+      ? t('err.required_missing') + ': ' + c.fields.map((k) => t((fieldDef(k) || { label: k }).label)).join(', ')
+      : errText({ code: c.code, detail: c.detail });
+  }
+
+  /**
+   * Request body of PUT /api/settings and POST /api/settings/check: entered
+   * values, falling back to the loaded settings. Empty secrets are left out
+   * (= keep the stored one).
+   */
+  function settingsBody(s, dns, proxy, values) {
+    const body = { dnsProvider: dns, proxyProvider: proxy };
+    for (const k of SETTING_KEYS) body[k] = values[k] ?? s[k];
+    for (const p of Object.values(PROVIDER_FORMS)) {
+      for (const d of p.fields) {
+        if (d.type !== 'secret') body[d.key] = values[d.key] ?? s[d.key];
+        else if (values[d.key]) body[d.key] = values[d.key];
+      }
+    }
+    if (values.oidcClientSecret) body.oidcClientSecret = values.oidcClientSecret;
+    return body;
+  }
+
+  // ----------------------------------------------------------- setup wizard
+
+  const WIZARD_STEPS = ['dns', 'proxy', 'check'];
+
+  // Shown on first start (until the configuration is verified) and when the
+  // providers are changed later. Nothing is stored before "finish". The draft
+  // (S.wizard) only lives in memory and is dropped when the page is left.
+  async function pageWizard(main) {
+    if (!S.wizard) {
+      const s = await api('GET', '/api/settings');
+      if (!S.user) return;
+      S.wizard = S.wizard || { step: 'dns', s, dns: s.dnsProvider, proxy: s.proxyProvider, values: {}, invalid: [], error: null, run: 0 };
+    }
+    const w = S.wizard;
+    const alive = () => S.wizard === w;
+    const list = (kind) => (kind === 'dns' ? w.s.dnsProviders : w.s.proxyProviders);
+    const name = (kind) => { const p = list(kind).find((x) => x.id === w[kind]); return p ? p.name : ''; };
+
+    function keysOf(kind) {
+      const keys = w[kind] ? PROVIDER_FORMS[w[kind]].fields.map((d) => d.key) : [];
+      return kind === 'dns' ? [...keys, 'allowedDomains'] : keys;
+    }
+
+    /** Local validation of one step; the server validates again. */
+    function validate(kind) {
+      if (!w[kind]) { w.error = t('wizard.choose_required'); w.invalid = []; return false; }
+      const value = (d) => String(w.values[d.key] ?? (d.type === 'secret' ? '' : w.s[d.key] || '')).trim();
+      const defs = PROVIDER_FORMS[w[kind]].fields;
+      const missing = defs.filter((d) => d.req && !value(d) && !(d.type === 'secret' && w.s[d.key + 'Set']));
+      const url = defs.find((d) => d.key.endsWith('Url'));
+      if (missing.length) {
+        w.invalid = missing.map((d) => d.key);
+        w.error = checkText({ code: 'required_missing', fields: w.invalid });
+      } else if (url && !value(url).toLowerCase().startsWith('https://')) {
+        w.invalid = [url.key];
+        w.error = errText({ code: 'https_required' });
+      } else {
+        w.invalid = [];
+        w.error = null;
+        return true;
+      }
+      return false;
+    }
+
+    function open(step) { w.run++; w.step = step; draw(true); }
+
+    function goTo(step, invalid, error) {
+      w.invalid = invalid || [];
+      w.error = error || null;
+      open(step);
+    }
+
+    function header() {
+      const cur = WIZARD_STEPS.indexOf(w.step);
+      return h('ol', { class: 'steps', 'aria-label': t('wizard.steps') }, WIZARD_STEPS.map((k, i) => {
+        const label = [
+          h('span', { class: 'step-no', 'aria-hidden': 'true', text: i < cur ? '✓' : i + 1 }),
+          h('span', { text: t('wizard.step_' + k) })];
+        return h('li', { class: i < cur ? 'done' : (i === cur ? 'current' : null), 'aria-current': i === cur ? 'step' : null },
+          i < cur ? h('button', { type: 'button', class: 'step', onclick: () => goTo(k) }, label) : h('span', { class: 'step' }, label));
+      }));
+    }
+
+    function cancelButton() {
+      return S.configured ? h('button', { type: 'button', text: t('common.cancel'), onclick: () => go('settings') }) : null;
+    }
+
+    // One tab per provider. As soon as one is chosen, the others are disabled
+    // until the choice is revoked with "change selection".
+    function tabs(kind) {
+      const chosen = w[kind];
+      return h('div', { class: 'tabs', role: 'tablist', 'aria-label': t('wizard.step_' + kind) }, list(kind).map((p) => {
+        const usable = p.available && !!PROVIDER_FORMS[p.id];
+        return h('button', {
+          type: 'button', role: 'tab', class: 'tab', id: 'tab-' + p.id,
+          'aria-selected': chosen === p.id ? 'true' : 'false', 'aria-controls': 'wizard-panel',
+          disabled: !usable || (!!chosen && chosen !== p.id),
+          onclick: () => { if (chosen) return; w[kind] = p.id; goTo(kind); },
+        }, h('span', { text: (chosen === p.id ? '✓ ' : '') + p.name }),
+        usable ? null : h('span', { class: 'badge', text: t('wizard.soon') }));
+      }));
+    }
+
+    function changeSelection(kind) {
+      // do not keep secrets typed for a provider that is no longer selected
+      for (const d of PROVIDER_FORMS[w[kind]].fields) if (d.type === 'secret') delete w.values[d.key];
+      w[kind] = '';
+      goTo(kind);
+    }
+
+    function drawProvider(kind, focus) {
+      const inputs = {};
+      const chosen = w[kind];
+      let panel;
+      if (chosen) {
+        panel = [reqNote(), providerFields(chosen, w.s, w.values, inputs)];
+        if (kind === 'dns') {
+          inputs.allowedDomains = h('input', { type: 'text', placeholder: 'home.lan', spellcheck: 'false', value: w.values.allowedDomains ?? w.s.allowedDomains });
+          panel.push(field('settings.allowed_domains', inputs.allowedDomains, 'settings.allowed_domains_hint'));
+        }
+      } else {
+        panel = h('p', { class: 'muted', text: t('wizard.choose') });
+      }
+      for (const [k, input] of Object.entries(inputs)) {
+        input.addEventListener('input', () => { w.values[k] = input.value; input.removeAttribute('aria-invalid'); });
+        if (w.invalid.includes(k)) input.setAttribute('aria-invalid', 'true');
+      }
+      const prev = WIZARD_STEPS[WIZARD_STEPS.indexOf(kind) - 1];
+      const next = WIZARD_STEPS[WIZARD_STEPS.indexOf(kind) + 1];
+      const form = h('form', { class: 'card wizard', novalidate: true },
+        h('h1', { text: t('wizard.title') }),
+        header(),
+        h('p', { class: 'muted', text: t('wizard.intro_' + kind) }),
+        tabs(kind),
+        h('div', { class: 'wizard-panel', id: 'wizard-panel', role: 'tabpanel', 'aria-labelledby': chosen ? 'tab-' + chosen : null },
+          w.error ? alertBox('err', w.error) : null,
+          panel),
+        h('div', { class: 'row wizard-foot' },
+          chosen ? h('button', { type: 'button', text: t('wizard.change'), onclick: () => changeSelection(kind) }) : null,
+          h('div', { class: 'spacer' }),
+          cancelButton(),
+          prev ? h('button', { type: 'button', text: t('wizard.back'), onclick: () => goTo(prev) }) : null,
+          h('button', { type: 'submit', class: 'primary', text: t('wizard.next'), disabled: !chosen })));
+      form.addEventListener('submit', (ev) => {
+        ev.preventDefault();
+        if (validate(kind)) goTo(next);
+        else draw(true);
+      });
+      mount(main, form);
+      if (!focus) return;
+      const target = form.querySelector('[aria-invalid=true]') || form.querySelector('.wizard-panel input') || form.querySelector('.tab:not(:disabled)');
+      if (target) target.focus();
+    }
+
+    function drawCheck() {
+      const run = ++w.run;
+      const current = () => alive() && w.run === run && w.step === 'check';
+      const err = h('div');
+      const results = h('div', { class: 'checks', 'aria-live': 'polite' });
+      const retry = h('button', { type: 'button', text: t('wizard.retry'), onclick: () => draw(true) });
+      const finish = h('button', { type: 'button', class: 'primary', text: t('wizard.finish'), disabled: true });
+      const back = h('button', { type: 'button', text: t('wizard.back'), onclick: () => goTo('proxy') });
+
+      function row(kind, state) {
+        return h('div', { class: 'check-row' },
+          h('div', {}, h('div', { class: 'muted small', text: t('wizard.step_' + kind) }), h('strong', { text: name(kind) })),
+          h('div', { class: 'check-result' }, state));
+      }
+      function show(checks) {
+        mount(results, checks.map((c) => row(c.kind, c.ok
+          ? h('span', { class: 'badge ok', text: t('settings.test_ok') + ' – ' + t('settings.test_count', { n: c.count }) })
+          : [h('span', { class: 'badge err', text: t('wizard.failed') }),
+            h('p', { class: 'small', text: checkText(c) }),
+            h('button', { type: 'button', class: 'small', text: t('wizard.fix'), onclick: () => goTo(c.kind, c.fields, checkText(c)) })])));
+      }
+      function showError(e) {
+        if (!current()) return;
+        // a rejected value: open the step that contains the field
+        const kind = ['dns', 'proxy'].find((k) => e.detail === k + 'Provider' || keysOf(k).includes(e.detail));
+        if (e.status === 400 && kind) { goTo(kind, [e.detail], errText({ code: e.code })); return; }
+        if (e.code === 'settings_check_failed' && e.data && e.data.checks) show(e.data.checks);
+        else mount(results);
+        mount(err, alertBox('err', errText({ code: e.code, message: e.message })));
+      }
+      const body = () => settingsBody(w.s, w.dns, w.proxy, w.values);
+
+      async function check() {
+        retry.disabled = true;
+        mount(results, ['dns', 'proxy'].map((k) => row(k, h('span', { class: 'badge', text: t('settings.checking') }))));
+        try {
+          const r = await api('POST', '/api/settings/check', body());
+          if (!current()) return;
+          show(r.checks);
+          finish.disabled = !r.ok;
+          if (r.ok) finish.focus();
+        } catch (e) {
+          showError(e);
+        } finally { retry.disabled = false; }
+      }
+
+      finish.addEventListener('click', async () => {
+        mount(err);
+        for (const b of [finish, retry, back]) b.disabled = true;
+        finish.textContent = t('settings.checking');
+        try {
+          const res = await api('PUT', '/api/settings', body());
+          if (!alive()) return;
+          const wasConfigured = S.configured;
+          S.configured = !!(res && res.configured);
+          S.wizard = null;
+          toast(t(!wasConfigured && S.configured ? 'settings.setup_complete' : 'settings.saved'));
+          go('entries');
+        } catch (e) {
+          finish.textContent = t('wizard.finish');
+          retry.disabled = false;
+          back.disabled = false;
+          showError(e);
+        }
+      });
+
+      mount(main, h('div', { class: 'card wizard' },
+        h('h1', { text: t('wizard.title') }),
+        header(),
+        h('p', { class: 'muted', text: t('wizard.intro_check') }),
+        err,
+        results,
+        h('div', { class: 'row wizard-foot' },
+          retry, h('div', { class: 'spacer' }), cancelButton(), back, finish)));
+      return check();
+    }
+
+    function draw(focus) {
+      if (!alive()) return;
+      if (w.step === 'check') drawCheck();
+      else drawProvider(w.step, focus);
+    }
+    draw(true);
+  }
+
   // -------------------------------------------------------------- settings
 
   async function pageSettings(main) {
     const s = await api('GET', '/api/settings');
     const err = h('div');
-    const secretInput = (isSet) => h('input', { type: 'password', autocomplete: 'new-password', placeholder: isSet ? t('settings.secret_keep') : '' });
     const text = (v, ph) => h('input', { type: 'text', value: v || '', placeholder: ph || '', spellcheck: 'false' });
-    const pem = (v) => h('textarea', { spellcheck: 'false', placeholder: '-----BEGIN CERTIFICATE-----' }, v || '');
-
     const f = {
-      piholeUrl: text(s.piholeUrl, 'https://pi.hole'),
-      piholePassword: secretInput(s.piholePasswordSet),
-      piholeCaPem: pem(s.piholeCaPem),
-      npmUrl: text(s.npmUrl, 'https://npm.home.lan:81'),
-      npmEmail: text(s.npmEmail, 'api@home.lan'),
-      npmPassword: secretInput(s.npmPasswordSet),
-      npmCaPem: pem(s.npmCaPem),
-      npmTargetIp: text(s.npmTargetIp, '192.168.1.5'),
       allowedDomains: text(s.allowedDomains, 'home.lan'),
       oidcEnabled: h('input', { type: 'checkbox', checked: s.oidcEnabled }),
       oidcIssuer: text(s.oidcIssuer, 'https://auth.home.lan/application/o/proxydns/'),
@@ -682,7 +978,9 @@
       oidcRedirectUrl: text(s.oidcRedirectUrl || location.origin + '/api/auth/oidc/callback'),
       oidcButtonLabel: text(s.oidcButtonLabel, t('login.oidc')),
     };
-    const setBadge = (isSet) => h('span', { class: 'badge ' + (isSet ? 'ok' : 'warn'), text: t(isSet ? 'settings.secret_set' : 'settings.secret_unset') });
+    const selected = [s.dnsProvider, s.proxyProvider];
+    const groups = selected.map((id) => providerFields(id, s, {}, f));
+    const providerName = (id) => (s.dnsProviders.concat(s.proxyProviders).find((p) => p.id === id) || { name: id }).name;
 
     function testButton(target) {
       const out = h('span', { class: 'small' });
@@ -700,43 +998,24 @@
     }
 
     // per-backend result of the connection check that runs on save
-    const checkBox = { pihole: h('div'), npm: h('div') };
-    const fieldLabel = {
-      piholeUrl: 'settings.url', piholePassword: 'settings.pihole_password', npmUrl: 'settings.url',
-      npmEmail: 'settings.npm_email', npmPassword: 'common.password', npmTargetIp: 'settings.target_ip',
-    };
+    const checkBox = Object.fromEntries(selected.map((id) => [id, h('div')]));
     function showChecks(checks) {
-      for (const [backend, box] of Object.entries(checkBox)) {
-        const c = checks && checks[backend];
+      for (const [id, box] of Object.entries(checkBox)) {
+        const c = (checks || []).find((x) => x.provider === id && !x.ok);
         if (!c) { box.replaceChildren(); continue; }
-        const text = c.code === 'required_missing'
-          ? t('err.required_missing') + ': ' + c.fields.map((k) => t(fieldLabel[k] || k)).join(', ')
-          : errText({ code: c.code, detail: c.detail });
-        box.replaceChildren(alertBox('err', text));
+        box.replaceChildren(alertBox('err', checkText(c)));
         for (const k of c.fields) if (f[k]) f[k].setAttribute('aria-invalid', 'true');
       }
     }
 
     const btn = h('button', { class: 'primary', type: 'submit', text: t('common.save') });
     const form = h('form', {},
-      h('h1', { text: t('settings.title') }),
-      S.configured ? null : alertBox('info', t('settings.setup_required')),
+      h('div', { class: 'page-head' },
+        h('h1', { text: t('settings.title') }), h('div', { class: 'spacer' }),
+        h('a', { class: 'btn', href: '#/wizard', text: t('wizard.restart') })),
       reqNote(),
       err,
-      group('Pi-hole v6',
-        checkBox.pihole,
-        reqField('settings.url', f.piholeUrl, 'settings.pihole_url_hint'),
-        h('label', { class: 'field' }, h('span', {}, t('settings.pihole_password'), reqMark(), ' ', setBadge(s.piholePasswordSet)), f.piholePassword, h('small', { text: t('settings.pihole_password_hint') })),
-        field('settings.ca_pem', f.piholeCaPem, 'settings.ca_pem_hint_pihole'),
-        testButton('pihole')),
-      group('Nginx Proxy Manager',
-        checkBox.npm,
-        reqField('settings.url', f.npmUrl, 'settings.npm_url_hint'),
-        reqField('settings.npm_email', f.npmEmail, 'settings.npm_email_hint'),
-        h('label', { class: 'field' }, h('span', {}, t('common.password'), reqMark(), ' ', setBadge(s.npmPasswordSet)), f.npmPassword),
-        field('settings.ca_pem', f.npmCaPem, 'settings.ca_pem_hint'),
-        reqField('settings.target_ip', f.npmTargetIp, 'settings.target_ip_hint'),
-        testButton('npm')),
+      selected.map((id, i) => group(providerName(id), checkBox[id], groups[i], testButton(id))),
       group(t('settings.section_security'),
         field('settings.allowed_domains', f.allowedDomains, 'settings.allowed_domains_hint')),
       s.oidcAvailable ? group('OIDC / SSO',
@@ -744,7 +1023,7 @@
         field('settings.oidc_issuer', f.oidcIssuer),
         h('div', { class: 'grid2' },
           field('settings.oidc_client_id', f.oidcClientId),
-          h('label', { class: 'field' }, h('span', {}, t('settings.oidc_client_secret') + ' ', setBadge(s.oidcClientSecretSet)), f.oidcClientSecret)),
+          h('label', { class: 'field' }, h('span', {}, t('settings.oidc_client_secret') + ' ', secretBadge(s.oidcClientSecretSet)), f.oidcClientSecret)),
         field('settings.oidc_redirect', f.oidcRedirectUrl, 'settings.oidc_redirect_hint'),
         field('settings.oidc_label', f.oidcButtonLabel),
         alertBox('info', t('settings.oidc_mapping')),
@@ -753,14 +1032,8 @@
 
     form.addEventListener('submit', (ev) => {
       ev.preventDefault();
-      const secret = (el) => (el.value ? el.value : undefined);
-      const body = {
-        piholeUrl: f.piholeUrl.value, piholePassword: secret(f.piholePassword), piholeCaPem: f.piholeCaPem.value,
-        npmUrl: f.npmUrl.value, npmEmail: f.npmEmail.value, npmPassword: secret(f.npmPassword), npmCaPem: f.npmCaPem.value,
-        npmTargetIp: f.npmTargetIp.value, allowedDomains: f.allowedDomains.value,
-        oidcEnabled: f.oidcEnabled.checked, oidcIssuer: f.oidcIssuer.value, oidcClientId: f.oidcClientId.value,
-        oidcClientSecret: secret(f.oidcClientSecret), oidcRedirectUrl: f.oidcRedirectUrl.value, oidcButtonLabel: f.oidcButtonLabel.value,
-      };
+      const values = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.type === 'checkbox' ? el.checked : el.value]));
+      const body = settingsBody(s, s.dnsProvider, s.proxyProvider, values);
       for (const el of Object.values(f)) el.removeAttribute('aria-invalid');
       showChecks(null);
       btn.textContent = t('settings.checking');

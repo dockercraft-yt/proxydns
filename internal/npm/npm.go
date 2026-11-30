@@ -12,14 +12,15 @@ import (
 	"strings"
 
 	"proxydns/internal/httpx"
+	"proxydns/internal/provider"
 )
 
 var (
 	// ErrAuth is returned when the credentials are rejected.
-	ErrAuth = errors.New("npm: authentication failed")
+	ErrAuth = fmt.Errorf("npm: %w", provider.ErrAuth)
 	// Err2FA is returned when the NPM user has 2FA enabled, which API logins
 	// cannot handle. Use a dedicated API user without 2FA.
-	Err2FA = errors.New("npm: user has two-factor authentication enabled")
+	Err2FA = fmt.Errorf("npm: %w", provider.Err2FA)
 )
 
 // APIError is an error reported by the NPM API.

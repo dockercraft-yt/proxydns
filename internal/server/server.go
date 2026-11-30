@@ -27,6 +27,7 @@ type Server struct {
 
 	setupMu    sync.Mutex
 	setupToken string
+	settingsMu sync.Mutex // serialises connection check + save of the settings
 
 	loginLimiter *failureLimiter
 	entryMu      sync.Mutex // serialises entry creation (check + create + rollback)
@@ -115,6 +116,7 @@ func (s *Server) Handler() http.Handler {
 
 	mux.HandleFunc("GET /api/settings", s.auth(levelAdmin, s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", s.auth(levelAdmin, s.handleSaveSettings))
+	mux.HandleFunc("POST /api/settings/check", s.auth(levelAdmin, s.handleCheckSettings))
 	mux.HandleFunc("POST /api/settings/test/{target}", s.auth(levelAdmin, s.handleTestSettings))
 
 	mux.HandleFunc("GET /api/users", s.auth(levelAdmin, s.requireConfigured(s.handleListUsers)))
