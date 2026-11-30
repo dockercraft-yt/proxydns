@@ -696,8 +696,11 @@
     return h('span', { class: 'badge ' + (isSet ? 'ok' : 'warn'), text: t(isSet ? 'settings.secret_set' : 'settings.secret_unset') });
   }
 
-  /** Creates the inputs of a provider; they are registered in `inputs` by key. */
-  function providerFields(id, s, values, inputs) {
+  /**
+   * Creates the inputs of a provider; they are registered in `inputs` by key.
+   * The wizard hides the "not set" badge, it would contradict a typed password.
+   */
+  function providerFields(id, s, values, inputs, hideUnset = false) {
     return PROVIDER_FORMS[id].fields.map((d) => {
       let input;
       if (d.type === 'secret') input = secretInput(s[d.key + 'Set']);
@@ -706,7 +709,7 @@
       input.value = values[d.key] ?? (d.type === 'secret' ? '' : s[d.key] || '');
       inputs[d.key] = input;
       const el = d.req ? reqField(d.label, input, d.hint) : field(d.label, input, d.hint);
-      if (d.type === 'secret') el.firstChild.append(' ', secretBadge(s[d.key + 'Set']));
+      if (d.type === 'secret' && (s[d.key + 'Set'] || !hideUnset)) el.firstChild.append(' ', secretBadge(s[d.key + 'Set']));
       return el;
     });
   }
@@ -839,7 +842,7 @@
       const chosen = w[kind];
       let panel;
       if (chosen) {
-        panel = [reqNote(), providerFields(chosen, w.s, w.values, inputs)];
+        panel = [reqNote(), providerFields(chosen, w.s, w.values, inputs, true)];
         if (kind === 'dns') {
           inputs.allowedDomains = h('input', { type: 'text', placeholder: 'home.lan', spellcheck: 'false', value: w.values.allowedDomains ?? w.s.allowedDomains });
           panel.push(field('settings.allowed_domains', inputs.allowedDomains, 'settings.allowed_domains_hint'));

@@ -109,7 +109,7 @@ class H(SimpleHTTPRequestHandler):
             return self.send(json.dumps(ROUTES[path]).encode())
         if path in ('/', '/index.html'):
             html = open(os.path.join(STATIC, 'index.html'), encoding='utf-8').read()
-            html = html.replace('</head>', '<script src="/_shot.js" defer></script></head>')
+            html = html.replace('<script src="/app.js"', '<script src="/_shot.js"></script><script src="/app.js"')
             return self.send(html.encode(), 'text/html; charset=utf-8')
         if path == '/_shot.js':
             return self.send(open(os.path.join(HERE, 'shot.js'), 'rb').read(), 'text/javascript')

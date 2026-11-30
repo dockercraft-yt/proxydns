@@ -159,6 +159,25 @@ OIDC ist in der Desktop-App nicht verfügbar.
 ## Weitere Screenshots
 
 <details>
+<summary><b>Einrichtungsassistent</b> – DNS → Proxy → Prüfung</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-dns-de-dark.png">
+  <img alt="Einrichtungsassistent: Schritt DNS mit Auswahl des Anbieters" src="docs/screenshots/wizard-dns-de-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-proxy-de-dark.png">
+  <img alt="Einrichtungsassistent: Schritt Proxy" src="docs/screenshots/wizard-proxy-de-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-check-de-dark.png">
+  <img alt="Einrichtungsassistent: Schritt Prüfung mit Ergebnis je Anbieter" src="docs/screenshots/wizard-check-de-light.png">
+</picture>
+</details>
+
+<details>
 <summary><b>Einstellungen</b> – Verbindungen zu Pi-hole und NPM, erlaubte Domains</summary>
 
 <picture>

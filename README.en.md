@@ -159,6 +159,25 @@ Set *allowed domains* (e.g. `home.lan`) so nobody can redirect foreign domains.
 ## More screenshots
 
 <details>
+<summary><b>Setup wizard</b> – DNS → Proxy → Check</summary>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-dns-en-dark.png">
+  <img alt="Setup wizard: step DNS with provider selection" src="docs/screenshots/wizard-dns-en-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-proxy-en-dark.png">
+  <img alt="Setup wizard: step Proxy" src="docs/screenshots/wizard-proxy-en-light.png">
+</picture>
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/wizard-check-en-dark.png">
+  <img alt="Setup wizard: step Check with the result per provider" src="docs/screenshots/wizard-check-en-light.png">
+</picture>
+</details>
+
+<details>
 <summary><b>Settings</b> – connections to Pi-hole and NPM, allowed domains</summary>
 
 <picture>
