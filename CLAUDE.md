@@ -93,3 +93,4 @@ internal/web      embedded frontend (vanilla JS, no build step)
 - [ ] Support AdGuard Home as an alternative to Pi-hole.
 - [ ] Support NPMplus as an alternative to Nginx Proxy Manager.
 - [ ] Support Zoraxy as an alternative to Nginx Proxy Manager.
+- [ ] Support Technitium as an alternative to Pi-Hole
