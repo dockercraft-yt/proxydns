@@ -5,7 +5,7 @@ services:
   proxydns:
     # Prebuilt image published with the GitHub releases. To update, bump the tag and run
     # "docker compose pull && docker compose up -d".
-    image: ghcr.io/dockercraft-yt/proxydns:0.0.2-alpha
+    image: ghcr.io/dockercraft-yt/proxydns:0.0.3-alpha
     # To build it yourself instead: comment out the line above, uncomment the one below
     # and run "docker compose up -d --build":
     # build: .
