@@ -27,8 +27,8 @@ const (
 	kOIDCEnabled      = "oidc.enabled"
 	kOIDCIssuer       = "oidc.issuer"
 	kOIDCClientID     = "oidc.client_id"
-	kOIDCClientSecret = "oidc.client_secret" // secret
-	kOIDCRedirectURL  = "oidc.redirect_url"
+	kOIDCClientSecret = "oidc.client_secret" // #nosec G101 -- settings key name, the secret itself is stored encrypted
+	kOIDCRedirectURL  = "oidc.redirect_url"  // #nosec G101 -- settings key name, not a credential
 	kOIDCButtonLabel  = "oidc.button_label"
 	kDNSProvider      = "dns.provider"
 	kProxyProvider    = "proxy.provider"

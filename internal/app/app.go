@@ -24,7 +24,7 @@ func OpenStore(cfg *config.Config) (*store.Store, error) {
 	}
 	if runtime.GOOS != "windows" {
 		// Also tighten a pre-existing directory (e.g. created by Docker or by hand).
-		if err := os.Chmod(cfg.DataDir, 0o700); err != nil {
+		if err := os.Chmod(cfg.DataDir, 0o700); err != nil { // #nosec G302 -- a directory needs the x bit; 0700 is owner-only
 			return nil, fmt.Errorf("secure data dir: %w", err)
 		}
 	}
@@ -48,7 +48,7 @@ func OpenStore(cfg *config.Config) (*store.Store, error) {
 		return nil, err
 	}
 	if err := st.CheckMasterKey(); err != nil {
-		st.Close()
+		_ = st.Close()
 		return nil, err
 	}
 	return st, nil

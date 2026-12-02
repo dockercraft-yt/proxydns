@@ -156,7 +156,7 @@ func openForCLI(args []string) (*store.Store, *store.User, error) {
 	}
 	u, err := st.GetUserByUsername(cfg.Args[0])
 	if err != nil {
-		st.Close()
+		_ = st.Close()
 		return nil, nil, fmt.Errorf("user %q: %w", cfg.Args[0], err)
 	}
 	return st, u, nil
@@ -204,33 +204,4 @@ func resetMFA(args []string) error {
 	_ = st.AddAudit(store.AuditEntry{UserID: u.ID, Username: u.Username, IP: "cli", Action: "cli_reset_mfa", Target: u.Username, Success: true})
 	fmt.Printf("TOTP disabled for %s.\n", u.Username)
 	return nil
-}
-
-// healthcheck is used by the Docker HEALTHCHECK (the image has no curl).
-func healthcheck() int {
-	listen := os.Getenv("PROXYDNS_LISTEN")
-	if listen == "" {
-		listen = "127.0.0.1:8080"
-	}
-	_, port, err := net.SplitHostPort(listen)
-	if err != nil {
-		return 1
-	}
-	scheme := "http"
-	tr := &http.Transport{}
-	if os.Getenv("PROXYDNS_TLS_CERT") != "" {
-		scheme = "https"
-		// Local loopback check only; the certificate is issued for the LAN name.
-		tr.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec
-	}
-	c := &http.Client{Timeout: 3 * time.Second, Transport: tr}
-	resp, err := c.Get(scheme + "://127.0.0.1:" + port + "/api/health")
-	if err != nil {
-		return 1
-	}
-	resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return 1
-	}
-	return 0
 }

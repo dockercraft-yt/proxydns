@@ -9,6 +9,10 @@
 # with the GitHub release.
 # Versions with a suffix (-alpha, -beta, -rc.1 …) are published as pre-release
 # and do NOT move the Docker tag "latest".
+# Security gate: nothing is built or pushed unless govulncheck (any finding),
+# gosec (any finding; accepted exceptions are marked "#nosec" with a reason in
+# the code) and Trivy (HIGH/CRITICAL with an available fix, scanned before the
+# image is pushed) pass. Results go to the repository's Security tab (SARIF).
 # Changes to this workflow file also trigger a run (same tag check), and it
 # can be started manually ("Run workflow") to retry a failed release.
 name: Release
@@ -77,9 +81,59 @@ jobs:
       - run: go vet ./...
       - run: go test -count=1 ./...
 
+  security:
+    name: Security scan (code)
+    needs: prepare
+    if: needs.prepare.outputs.release == 'true'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      security-events: write
+    env:
+      GOVULNCHECK_VERSION: v1.10.0
+      GOSEC_VERSION: v2.30.0
+      # Scan as the Windows desktop build: it includes the server code and the
+      # desktop package (Wails) without needing CGO/WebKitGTK.
+      GOOS: windows
+      SCAN_TAGS: desktop,production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install scanners
+        run: |
+          GOOS= go install "golang.org/x/vuln/cmd/govulncheck@$GOVULNCHECK_VERSION"
+          GOOS= go install "github.com/securego/gosec/v2/cmd/gosec@$GOSEC_VERSION"
+
+      - name: govulncheck
+        run: |
+          govulncheck -format sarif -tags "$SCAN_TAGS" ./... > govulncheck.sarif
+          govulncheck -tags "$SCAN_TAGS" ./...
+          GOOS=linux govulncheck ./...
+
+      - name: gosec
+        if: success() || failure()
+        run: gosec -tags "$SCAN_TAGS" -fmt sarif -out gosec.sarif -stdout -verbose text ./...
+
+      - name: Upload govulncheck results
+        if: (success() || failure()) && hashFiles('govulncheck.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: govulncheck.sarif
+          category: govulncheck
+
+      - name: Upload gosec results
+        if: (success() || failure()) && hashFiles('gosec.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: gosec.sarif
+          category: gosec
+
   binaries:
     name: Build binaries
-    needs: [prepare, test]
+    needs: [prepare, test, security]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-24.04
     env:
@@ -124,15 +178,18 @@ jobs:
 
   docker:
     name: Docker image (ghcr.io)
-    needs: [prepare, test]
+    needs: [prepare, test, security]
     if: needs.prepare.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
       contents: read
       packages: write
+      security-events: write
     env:
       VERSION: ${{ needs.prepare.outputs.version }}
       PRERELEASE: ${{ needs.prepare.outputs.prerelease }}
+      # Pinned by digest (0.77.0): the scanner runs with access to the Docker socket.
+      TRIVY_IMAGE: aquasec/trivy@sha256:6c905f47039ccead7e05e9c452b9a880e02d5a410d7eb6b70fa71fd9f7f54a36
     steps:
       - uses: actions/checkout@v4
 
@@ -146,6 +203,33 @@ jobs:
           echo "tags=$TAGS" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
+
+      # Build locally first (fresh base image) and scan it; push only if clean.
+      - name: Build image for scanning
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          pull: true
+          platforms: linux/amd64
+          build-args: VERSION=${{ env.VERSION }}
+          tags: proxydns:scan
+
+      - name: Trivy scan
+        run: |
+          trivy() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+              -v "$RUNNER_TEMP/trivy-cache:/root/.cache" -v "$PWD:/out" "$TRIVY_IMAGE" "$@"
+          }
+          trivy image --quiet --scanners vuln,secret --format sarif --output /out/trivy.sarif proxydns:scan
+          trivy image --quiet --scanners vuln,secret --exit-code 1 --severity HIGH,CRITICAL --ignore-unfixed proxydns:scan
+
+      - name: Upload Trivy results
+        if: (success() || failure()) && hashFiles('trivy.sarif') != ''
+        uses: github/codeql-action/upload-sarif@v4
+        with:
+          sarif_file: trivy.sarif
+          category: trivy-image
 
       - uses: docker/login-action@v3
         with:

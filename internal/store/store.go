@@ -42,7 +42,7 @@ func Open(path string, box *secure.Box, auditKey []byte) (*Store, error) {
 	// A single connection avoids SQLITE_BUSY between writers; load is tiny.
 	db.SetMaxOpenConns(1)
 	if err := db.Ping(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, err
 	}
 	if runtime.GOOS != "windows" {
@@ -50,7 +50,7 @@ func Open(path string, box *secure.Box, auditKey []byte) (*Store, error) {
 	}
 	s := &Store{db: db, box: box, auditKey: auditKey}
 	if err := s.migrate(); err != nil {
-		db.Close()
+		_ = db.Close()
 		return nil, fmt.Errorf("migrate: %w", err)
 	}
 	return s, nil
@@ -127,12 +127,12 @@ func (s *Store) migrate() error {
 		}
 		for _, stmt := range migrations[i] {
 			if _, err := tx.Exec(stmt); err != nil {
-				tx.Rollback()
+				_ = tx.Rollback()
 				return err
 			}
 		}
 		if _, err := tx.Exec(fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
-			tx.Rollback()
+			_ = tx.Rollback()
 			return err
 		}
 		if err := tx.Commit(); err != nil {

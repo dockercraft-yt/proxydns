@@ -73,6 +73,8 @@ internal/web      embedded frontend (vanilla JS, no build step)
   can be `null`/arrays.
 - Raw nginx config (`advancedConfig`) is admin-only.
 - JSON lists sent to the frontend must be non-nil slices (`[]`, never `null`).
+- The release is gated by `govulncheck`, `gosec` and Trivy (see `release.yml`). Fix gosec findings; only
+  real false positives get `// #nosec Gxxx -- reason` on the reported line. Never disable a rule globally.
 
 ## Backend quirks (learned in testing)
 
@@ -97,12 +99,13 @@ and the settings page then pick it up. Wizard input is only stored on "finish".
 2. Commit and push to `main` → `.github/workflows/release.yml` runs because `VERSION` changed. If tag
    `v<VERSION>` does not exist yet, it runs tests, builds all binaries + `SHA256SUMS`, pushes
    `ghcr.io/<owner>/proxydns:<version>`, then creates the tag and the GitHub release. Never tag by hand.
+   Before anything is built, the security scans must pass (results in the GitHub Security tab).
 3. Versions with a suffix (`-alpha`, `-beta`, …) become a **pre-release** and do not update `latest`.
 
 ## Open ToDos
 
 - [x] Translate the comments in `docker-compose.yml` and `.env.example` into English (or make them bilingual).
-- [ ] Add security scanners to CI: `gosec`, `govulncheck`, and Trivy for the Docker image.
+- [x] Add security scanners to CI: `gosec`, `govulncheck`, and Trivy for the Docker image.
 - [ ] Support AdGuard Home as an alternative to Pi-hole.
 - [ ] Support NPMplus as an alternative to Nginx Proxy Manager.
 - [ ] Support Zoraxy as an alternative to Nginx Proxy Manager.

@@ -152,7 +152,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 
 	// Binds the flow to this browser. SameSite=Lax is required because the
 	// IdP redirects back with a cross-site top-level navigation.
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- HttpOnly+SameSite set; Secure follows the TLS/proxy configuration (cookieSecure)
 		Name:     oidcStateCookie,
 		Value:    state,
 		Path:     oidcCallbackPath,
@@ -165,7 +165,7 @@ func (s *Server) handleOIDCStart(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	http.SetCookie(w, &http.Cookie{Name: oidcStateCookie, Value: "", Path: oidcCallbackPath, MaxAge: -1, HttpOnly: true, Secure: s.cookieSecure(), SameSite: http.SameSiteLaxMode})
+	http.SetCookie(w, &http.Cookie{Name: oidcStateCookie, Value: "", Path: oidcCallbackPath, MaxAge: -1, HttpOnly: true, Secure: s.cookieSecure(), SameSite: http.SameSiteLaxMode}) // #nosec G124 -- HttpOnly+SameSite set; Secure follows the TLS/proxy configuration (cookieSecure)
 
 	q := r.URL.Query()
 	if e := q.Get("error"); e != "" {

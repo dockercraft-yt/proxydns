@@ -49,7 +49,7 @@ func main() {
 		handler = srv.Handler()
 		onShutdown = func(context.Context) {
 			srv.Close()
-			st.Close()
+			_ = st.Close()
 		}
 		logger.Info("desktop started", "version", app.Version, "data", cfg.DataDir)
 	}
@@ -86,11 +86,11 @@ func openLog(dataDir string) (*slog.Logger, func()) {
 	var w io.Writer = os.Stderr
 	closeFn := func() {}
 	if err := os.MkdirAll(dataDir, 0o700); err == nil {
-		if f, err := os.OpenFile(filepath.Join(dataDir, "proxydns.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		if f, err := os.OpenFile(filepath.Join(dataDir, "proxydns.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil { // #nosec G304 -- fixed file name in the data directory
 			// File first: MultiWriter stops at the first error, and a Windows GUI
 			// app has no valid stderr.
 			w = io.MultiWriter(f, os.Stderr)
-			closeFn = func() { f.Close() }
+			closeFn = func() { _ = f.Close() }
 		}
 	}
 	return slog.New(slog.NewTextHandler(w, &slog.HandlerOptions{Level: slog.LevelInfo})), closeFn
@@ -107,6 +107,6 @@ func errorPage(err error, dataDir string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'")
-		io.WriteString(w, body)
+		_, _ = io.WriteString(w, body)
 	})
 }

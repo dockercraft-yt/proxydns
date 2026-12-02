@@ -52,7 +52,7 @@ func LoadMasterKey(dataDir, mode string, passphrase []byte) ([]byte, error) {
 }
 
 func loadOrCreateKeyFile(path string) ([]byte, error) {
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- key file path from the operator's configuration
 	if err == nil {
 		if err := checkPrivate(path); err != nil {
 			return nil, err
@@ -81,7 +81,7 @@ func deriveFromPassphrase(dataDir string, passphrase []byte) ([]byte, error) {
 		return nil, fmt.Errorf("master passphrase must be at least %d characters (PROXYDNS_MASTER_PASSPHRASE or PROXYDNS_MASTER_PASSPHRASE_FILE)", MinPassphraseLen)
 	}
 	saltPath := filepath.Join(dataDir, saltFileName)
-	salt, err := os.ReadFile(saltPath)
+	salt, err := os.ReadFile(saltPath) // #nosec G304 -- fixed file name in the configured data directory
 	switch {
 	case err == nil:
 		if len(salt) != 16 {
@@ -104,16 +104,16 @@ func deriveFromPassphrase(dataDir string, passphrase []byte) ([]byte, error) {
 // writeNewPrivateFile creates a file readable only by the owner. It fails if
 // the file already exists, so an existing key is never overwritten.
 func writeNewPrivateFile(path string, data []byte) error {
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600) // #nosec G304 -- path from the operator's configuration
 	if err != nil {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	if err := f.Sync(); err != nil {
-		f.Close()
+		_ = f.Close()
 		return err
 	}
 	return f.Close()

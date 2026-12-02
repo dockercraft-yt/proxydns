@@ -113,7 +113,7 @@ func (c *Config) loadPassphrase() error {
 		return nil
 	}
 	if path := os.Getenv("PROXYDNS_MASTER_PASSPHRASE_FILE"); path != "" {
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304,G703 -- path from the operator's own environment
 		if err != nil {
 			return fmt.Errorf("read passphrase file: %w", err)
 		}

@@ -55,14 +55,14 @@ func (s *Server) handleListEntries(w http.ResponseWriter, r *http.Request, a *au
 		proxyErr error
 	)
 	wg.Add(2)
-	go func() {
+	go func() { // #nosec G118 -- the Logout below deliberately outlives the request context
 		defer wg.Done()
 		dc, err := s.dnsClient(st)
 		if err != nil {
 			dnsErr = err
 			return
 		}
-		defer dc.Logout(context.Background())
+		defer dc.Logout(context.Background()) // log out even if the request was cancelled
 		hosts, dnsErr = dc.ListHosts(ctx)
 	}()
 	go func() {

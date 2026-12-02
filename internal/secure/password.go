@@ -78,7 +78,7 @@ func VerifyPassword(password, encoded string) (bool, error) {
 	if err != nil || len(want) < 16 || len(want) > 64 {
 		return false, ErrInvalidHash
 	}
-	got := argonKey([]byte(password), salt, t, m, p, uint32(len(want)))
+	got := argonKey([]byte(password), salt, t, m, p, uint32(len(want))) // #nosec G115 -- len(want) is checked to be 16..64 above
 	return subtle.ConstantTimeCompare(got, want) == 1, nil
 }
 

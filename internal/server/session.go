@@ -169,7 +169,7 @@ func (s *Server) startSession(w http.ResponseWriter, r *http.Request, user *stor
 		return nil, "", err
 	}
 	if !s.desktop() {
-		http.SetCookie(w, &http.Cookie{
+		http.SetCookie(w, &http.Cookie{ // #nosec G124 -- HttpOnly+SameSite set; Secure follows the TLS/proxy configuration (cookieSecure)
 			Name:     s.cookieName(),
 			Value:    raw,
 			Path:     "/",
@@ -185,7 +185,7 @@ func (s *Server) clearSessionCookie(w http.ResponseWriter) {
 	if s.desktop() {
 		return
 	}
-	http.SetCookie(w, &http.Cookie{
+	http.SetCookie(w, &http.Cookie{ // #nosec G124 -- HttpOnly+SameSite set; Secure follows the TLS/proxy configuration (cookieSecure)
 		Name:     s.cookieName(),
 		Value:    "",
 		Path:     "/",
