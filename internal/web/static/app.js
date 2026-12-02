@@ -436,6 +436,9 @@
 
   // --------------------------------------------------------------- entries
 
+  const ENTRIES_PAGE_SIZES = [25, 50, 100, 0]; // 0 = all; first is the default
+  const ENTRIES_PAGE_SIZE_KEY = 'proxydns.entriesPageSize';
+
   async function pageEntries(main) {
     const data = await api('GET', '/api/entries');
     const search = h('input', { type: 'text', placeholder: t('entries.search'), 'aria-label': t('entries.search') });
@@ -483,13 +486,53 @@
         h('td', { class: 'nowrap', 'data-label': L('status') }, status(e)));
     }
 
+    // paging: page size is remembered in the browser; 0 = all
+    let pageSize = parseInt(storageGet(ENTRIES_PAGE_SIZE_KEY), 10);
+    if (!ENTRIES_PAGE_SIZES.includes(pageSize)) pageSize = ENTRIES_PAGE_SIZES[0];
+    let page = 0;
+    const sizeSel = h('select', { class: 'compact', 'aria-label': t('entries.per_page') },
+      ENTRIES_PAGE_SIZES.map((n) => h('option', { value: String(n), text: n ? String(n) : t('entries.per_page_all') })));
+    sizeSel.value = String(pageSize);
+    sizeSel.addEventListener('change', () => {
+      pageSize = parseInt(sizeSel.value, 10) || 0;
+      storageSet(ENTRIES_PAGE_SIZE_KEY, String(pageSize));
+      page = 0;
+      fill();
+    });
+    const card = h('div', { class: 'card' });
+    // bottom buttons scroll back to the top of the list, so the new page starts at its first entry
+    const pagerButtons = (toTop) => {
+      const go = (d) => { page += d; fill(); if (toTop) card.scrollIntoView({ block: 'start' }); };
+      const prev = h('button', { type: 'button', class: 'small', text: '←', 'aria-label': t('entries.prev_page'), onclick: () => go(-1) });
+      const next = h('button', { type: 'button', class: 'small', text: '→', 'aria-label': t('entries.next_page'), onclick: () => go(1) });
+      return { prev, next };
+    };
+    const topNav = pagerButtons(false);
+    const bottomNav = pagerButtons(true);
+    const bottomCount = h('span', { class: 'muted small' });
+    const bottomRow = h('div', { class: 'row end' }, bottomCount, bottomNav.prev, bottomNav.next);
+
     function fill() {
       const q = search.value.trim().toLowerCase();
       const list = data.entries.filter((e) => !q || e.domain.includes(q) || (e.proxy && e.proxy.forwardHost.toLowerCase().includes(q)));
-      tbody.replaceChildren(...(list.length ? list.map(row) : [h('tr', {}, h('td', { colspan: 5, class: 'muted center', text: t('entries.empty') }))]));
-      count.textContent = t('entries.count', { n: list.length, total: data.entries.length });
+      const pages = pageSize ? Math.max(1, Math.ceil(list.length / pageSize)) : 1;
+      page = Math.min(Math.max(0, page), pages - 1);
+      const from = pageSize ? page * pageSize : 0;
+      const shown = pageSize ? list.slice(from, from + pageSize) : list;
+      tbody.replaceChildren(...(shown.length ? shown.map(row) : [h('tr', {}, h('td', { colspan: 5, class: 'muted center', text: t('entries.empty') }))]));
+      const text = pages > 1
+        ? t('entries.range', { from: from + 1, to: from + shown.length, n: list.length })
+        : t('entries.count', { n: list.length, total: data.entries.length });
+      count.textContent = text;
+      bottomCount.textContent = text;
+      for (const nav of [topNav, bottomNav]) {
+        nav.prev.disabled = page === 0;
+        nav.next.disabled = page >= pages - 1;
+        nav.prev.hidden = nav.next.hidden = pages <= 1;
+      }
+      bottomRow.hidden = pages <= 1;
     }
-    search.addEventListener('input', fill);
+    search.addEventListener('input', () => { page = 0; fill(); });
     fill();
 
     mount(main,
@@ -499,11 +542,15 @@
         h('a', { class: 'btn primary', href: '#/new', text: '+ ' + t('nav.new') })),
       errors,
       data.targetIp ? null : alertBox('warn', t('entries.no_target_ip')),
-      h('div', { class: 'card' },
-        h('div', { class: 'row' }, search, h('div', { class: 'spacer' }), count),
-        h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
-          h('thead', {}, h('tr', {}, ['entries.domain', 'entries.dns', 'entries.target', 'entries.options', 'entries.status'].map((k) => h('th', { text: t(k, names) })))),
-          tbody))));
+      card);
+    mount(card,
+      h('div', { class: 'row' }, search, h('div', { class: 'spacer' }),
+        h('label', { class: 'row muted small' }, t('entries.per_page'), sizeSel),
+        count, topNav.prev, topNav.next),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'stack' },
+        h('thead', {}, h('tr', {}, ['entries.domain', 'entries.dns', 'entries.target', 'entries.options', 'entries.status'].map((k) => h('th', { text: t(k, names) })))),
+        tbody)),
+      bottomRow);
   }
 
   // ------------------------------------------------------------- new entry
@@ -1296,8 +1343,32 @@
       main.replaceChildren(alertBox('err', 'Start failed: ' + (e.code || e.message)));
       return;
     }
+    if (S.info.mode === 'desktop') openLinksInBrowser();
     window.addEventListener('hashchange', render);
     render();
+  }
+
+  /**
+   * Desktop mode: open external links (target=_blank) in the system's default
+   * browser instead of a new WebView window. Uses the runtime Wails injects
+   * into the page; without it the WebView's default behaviour stays.
+   */
+  function openLinksInBrowser() {
+    const handle = (ev) => {
+      if (ev.type === 'auxclick' && ev.button !== 1) return; // middle click only
+      const a = ev.target instanceof Element ? ev.target.closest('a[href]') : null;
+      if (!a || (a.target !== '_blank' && ev.type === 'click' && !ev.ctrlKey && !ev.shiftKey && !ev.metaKey)) return;
+      let url;
+      try { url = new URL(a.href); } catch { return; }
+      if (url.protocol !== 'http:' && url.protocol !== 'https:') return;
+      if (url.origin === location.origin) return;
+      const rt = window.runtime;
+      if (!rt || typeof rt.BrowserOpenURL !== 'function') return;
+      ev.preventDefault();
+      rt.BrowserOpenURL(url.href);
+    };
+    document.addEventListener('click', handle);
+    document.addEventListener('auxclick', handle);
   }
 
   boot();

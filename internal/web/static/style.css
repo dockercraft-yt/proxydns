@@ -100,6 +100,7 @@ code, .mono { font-family: ui-monospace, "SF Mono", SFMono-Regular, Menlo, "Casc
   border-bottom: 1px solid var(--separator);
 }
 #topbar[hidden], #sidebar[hidden] { display: none; }
+[hidden] { display: none !important; }
 
 .brand { display: flex; align-items: center; gap: .55rem; font-weight: 700; letter-spacing: -.01em; white-space: nowrap; }
 .logo {
