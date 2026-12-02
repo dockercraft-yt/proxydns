@@ -204,3 +204,4 @@ scripts/build.sh all
 ```
 
 Details zu Build, Tests, Projektstruktur und Releases stehen in [CONTRIBUTING.md](CONTRIBUTING.md).
+Alle Änderungen je Version stehen im [CHANGELOG](CHANGELOG.md) (auf Englisch).

@@ -69,7 +69,8 @@ The current version is in [`VERSION`](VERSION) and is compiled into the binaries
 *My account*).
 
 A release is created by GitHub Actions ([`release.yml`](.github/workflows/release.yml)) as soon as
-`VERSION` changes on `main`:
+`VERSION` changes on `main`. Before that, set the release date of the version in
+[`CHANGELOG.md`](CHANGELOG.md) (instead of "unreleased") and update its compare link:
 
 ```bash
 echo 0.0.2-alpha > VERSION
@@ -77,7 +78,7 @@ git commit -am "Release 0.0.2-alpha"
 git push
 ```
 
-The workflow runs the tests, builds all binaries including `SHA256SUMS`, publishes the Docker image
+The workflow runs the security scans (govulncheck, gosec, Trivy) and the tests, builds all binaries including `SHA256SUMS`, publishes the Docker image
 `ghcr.io/<owner>/proxydns:<version>`, creates the tag `v<version>` and the GitHub release. If the
 tag already exists, nothing is published. A failed release can be restarted under
 *Actions → Release → Run workflow*. Do not create tags by hand.

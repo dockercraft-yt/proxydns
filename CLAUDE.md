@@ -95,7 +95,10 @@ and the settings page then pick it up. Wizard input is only stored on "finish".
 
 ## Release
 
-1. Set the new version in `VERSION` (e.g. `0.0.2-alpha`).
+1. Set the new version in `VERSION` (e.g. `0.0.2-alpha`). In `CHANGELOG.md` replace "unreleased" of that
+   version with the release date and point its compare link to `v<previous>...v<VERSION>`; add a
+   new "unreleased" section for the next version once work on it starts. Keep the changelog updated
+   with every user-visible change.
 2. Commit and push to `main` → `.github/workflows/release.yml` runs because `VERSION` changed. If tag
    `v<VERSION>` does not exist yet, it runs tests, builds all binaries + `SHA256SUMS`, pushes
    `ghcr.io/<owner>/proxydns:<version>`, then creates the tag and the GitHub release. Never tag by hand.
