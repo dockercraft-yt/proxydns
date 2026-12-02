@@ -436,8 +436,8 @@
 
   // --------------------------------------------------------------- entries
 
-  const ENTRIES_PAGE_SIZES = [25, 50, 100, 0]; // 0 = all; first is the default
-  const ENTRIES_PAGE_SIZE_KEY = 'proxydns.entriesPageSize';
+  const ENTRIES_PAGE_SIZES = [10, 25, 50, 100, 0]; // 0 = all; first is the default
+  const ENTRIES_PAGE_SIZE_KEY = 'proxydns.entries.pageSize';
 
   async function pageEntries(main) {
     const data = await api('GET', '/api/entries');
