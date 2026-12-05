@@ -440,16 +440,51 @@ func (s *Server) handleCreateEntry(w http.ResponseWriter, r *http.Request, a *au
 			writeError(w, http.StatusBadGateway, "rollback_failed", err.Error()+" / "+rbErr.Error())
 			return
 		}
+		if st.DNSFlushCache {
+			_ = s.flushDNSCache(rbCtx, dc, in.Domain) // failure is logged; the rollback itself succeeded
+		}
 		s.audit(r, a.user, "entry_create", in.Domain, false, st.ProxyProvider+": "+err.Error()+"; DNS record rolled back")
 		writeBackendError(w, st.ProxyProvider, err)
 		return
 	}
 
-	s.audit(r, a.user, "entry_create", in.Domain, true, details)
-	writeJSON(w, http.StatusCreated, map[string]any{
+	res := map[string]any{
 		"domain":  in.Domain,
 		"proxyId": proxyID,
 		"dnsIp":   st.NPMTargetIP,
 		"created": time.Now().Unix(),
-	})
+	}
+	// dnsCacheFlushed is only reported for DNS servers that can flush; false
+	// lets the UI warn that a previously queried name may resolve late.
+	if _, ok := dc.(provider.CacheFlusher); ok {
+		flushed := false
+		if st.DNSFlushCache {
+			if ferr := s.flushDNSCache(ctx, dc, in.Domain); ferr != nil {
+				details += "; " + st.DNSProvider + " cache flush failed: " + ferr.Error()
+			} else {
+				flushed = true
+				details += "; " + st.DNSProvider + " cache flushed"
+			}
+		}
+		res["dnsCacheFlushed"] = flushed
+	}
+	s.audit(r, a.user, "entry_create", in.Domain, true, details)
+	writeJSON(w, http.StatusCreated, res)
+}
+
+// flushDNSCache asks the DNS server to drop cached answers after a record was
+// added or removed, if it supports that (provider.CacheFlusher). Callers only
+// use it when the "flush DNS cache" setting is on (Pi-hole restarts FTL). Without it a
+// negative answer cached before the record existed can hide it for up to the
+// upstream negative TTL. A failure is only logged: the record itself is fine.
+func (s *Server) flushDNSCache(ctx context.Context, dc provider.DNS, domain string) error {
+	f, ok := dc.(provider.CacheFlusher)
+	if !ok {
+		return nil
+	}
+	if err := f.FlushCache(ctx); err != nil {
+		s.log.Warn("flushing the DNS cache failed", "domain", domain, "err", err)
+		return err
+	}
+	return nil
 }

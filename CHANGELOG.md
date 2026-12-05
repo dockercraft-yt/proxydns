@@ -22,6 +22,16 @@ UI and data format may still change.
   as unhealthy.
 - The English README is now the default (`README.md`), the German one is `README.de.md`.
 
+### Fixed
+- Pi-hole: a new entry could stay unresolvable for up to 30 minutes if its name had been queried
+  before it existed. Pi-hole kept the cached NXDOMAIN answer from upstream, so the A query was
+  answered from the new record while AAAA still returned NXDOMAIN, and resolvers such as
+  systemd-resolved then treated the whole name as unknown. New option **"Flush DNS cache after
+  changes"** (settings, off by default): ProxyDNS then flushes the Pi-hole cache
+  (`POST /api/action/restartdns`) after creating a record and after a rollback. Pi-hole restarts
+  FTL for this, so DNS is down for a few seconds. A failed flush does not fail the entry; it is
+  logged and noted in the audit log. Without the option, a hint is shown after creating an entry.
+
 ### Security
 - Updated `go-jose` to v4.1.9 (fixes three denial-of-service vulnerabilities in JWK/JWE
   parsing, used by the OIDC login).

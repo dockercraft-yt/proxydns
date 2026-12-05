@@ -81,6 +81,13 @@ internal/web      embedded frontend (vanilla JS, no build step)
 - Pi-hole v6: an app password works only after clicking **"Enable new app password"**; creating
   records with an app password requires `webserver.api.app_sudo = true`. A failed login returns 401
   with the reason in `session.message`, not `error.message`.
+- Pi-hole v6 re-reads `dns.hosts` on change but keeps its DNS cache. A name queried before it
+  existed keeps the cached upstream NXDOMAIN (SOA minimum TTL, e.g. 30 min): A comes from the new
+  record, AAAA stays NXDOMAIN, and systemd-resolved then rejects the whole name. Hence
+  `FlushCache` (`POST /api/action/restartdns`, `provider.CacheFlusher`) after a record change, but
+  only if the setting `dns.flush_cache` is on (user decision: off by default), because the API
+  action **restarts FTL** (DNS down for seconds); the CLI `pihole reloaddns` only sends a signal and
+  has no API equivalent. A failed flush is only a warning.
 - NPM: older versions return booleans as `0/1` and IDs as strings → use `npm.Bool` / `npm.Int`.
   API users must not have 2FA (`requires_2fa`).
 

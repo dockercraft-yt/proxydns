@@ -124,6 +124,22 @@ func (c *Client) DeleteHost(ctx context.Context, ip, domain string) error {
 	return c.authedDo(ctx, http.MethodDelete, hostPath(ip, domain), nil, nil)
 }
 
+// FlushCache empties the DNS cache via POST /api/action/restartdns.
+//
+// Unlike the CLI command "pihole reloaddns" (a signal that only flushes the
+// cache), the API action restarts pihole-FTL: DNS is unavailable for a few
+// seconds. Pi-hole v6 has no API for a cache-only flush, so callers make this
+// opt-in.
+//
+// Pi-hole re-reads its local records when dns.hosts changes, but keeps cached
+// answers. If the name was queried before it existed, the upstream NXDOMAIN
+// stays cached (up to the SOA minimum TTL, often 30 min): A is answered from
+// the local record while AAAA still returns NXDOMAIN, and resolvers such as
+// systemd-resolved then treat the whole name as non-existent.
+func (c *Client) FlushCache(ctx context.Context) error {
+	return c.authedDo(ctx, http.MethodPost, "/api/action/restartdns", nil, nil)
+}
+
 func hostPath(ip, domain string) string {
 	return "/api/config/dns/hosts/" + url.PathEscape(ip+" "+domain)
 }

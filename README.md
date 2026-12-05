@@ -125,6 +125,14 @@ OIDC is not available in the desktop app.
    Pi-hole uses a self-signed certificate: paste the content of `/etc/pihole/tls_ca.crt` into the
    *CA certificate* field. The host name in the URL must be contained in the certificate
    (default: `pi.hole`, configurable via `webserver.domain`).
+4. Optional, in ProxyDNS *Settings*: **"Flush DNS cache after changes"** (off by default).
+   Pi-hole keeps cached answers when a record is added. If a name was queried before it existed,
+   the cached "does not exist" answer (NXDOMAIN) can hide the new record for up to 30 minutes:
+   IPv4 already works, IPv6 still says NXDOMAIN, and e.g. Linux with systemd-resolved then treats
+   the whole name as unknown. With the option on, ProxyDNS flushes the cache after each change.
+   Pi-hole's API can only do this by **restarting FTL**, so DNS is unavailable for the whole network
+   for a few seconds. Without the option, `pihole reloaddns` on the Pi-hole host flushes the cache
+   without a restart.
 
 ### Nginx Proxy Manager
 

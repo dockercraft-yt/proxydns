@@ -69,7 +69,7 @@
   function toast(msg, kind = 'ok') {
     const el = h('div', { class: 'toast ' + kind, text: msg });
     document.getElementById('toasts').append(el);
-    setTimeout(() => el.remove(), kind === 'err' ? 8000 : 4000);
+    setTimeout(() => el.remove(), kind === 'ok' ? 4000 : 8000);
   }
 
   function fmtTime(ts) {
@@ -699,6 +699,8 @@
       busy(btn, err, async () => {
         const res = await api('POST', '/api/entries', body);
         toast(t('new.created', { domain: res.domain }));
+        // only reported by DNS servers that can flush their cache (Pi-hole)
+        if (res.dnsCacheFlushed === false) toast(t('new.cache_hint'), 'warn');
         go('entries');
       }).then(() => { if (err.childElementCount) err.scrollIntoView({ behavior: 'smooth' }); });
     });
@@ -731,7 +733,7 @@
       ],
     },
   };
-  const SETTING_KEYS = ['allowedDomains', 'oidcEnabled', 'oidcIssuer', 'oidcClientId', 'oidcRedirectUrl', 'oidcButtonLabel'];
+  const SETTING_KEYS = ['allowedDomains', 'dnsFlushCache', 'oidcEnabled', 'oidcIssuer', 'oidcClientId', 'oidcRedirectUrl', 'oidcButtonLabel'];
 
   function providerShort(id) { return PROVIDER_FORMS[id] ? PROVIDER_FORMS[id].short : id; }
 
@@ -1021,6 +1023,7 @@
     const text = (v, ph) => h('input', { type: 'text', value: v || '', placeholder: ph || '', spellcheck: 'false' });
     const f = {
       allowedDomains: text(s.allowedDomains, 'home.lan'),
+      dnsFlushCache: h('input', { type: 'checkbox', checked: s.dnsFlushCache }),
       oidcEnabled: h('input', { type: 'checkbox', checked: s.oidcEnabled }),
       oidcIssuer: text(s.oidcIssuer, 'https://auth.home.lan/application/o/proxydns/'),
       oidcClientId: text(s.oidcClientId),
@@ -1030,6 +1033,14 @@
     };
     const selected = [s.dnsProvider, s.proxyProvider];
     const groups = selected.map((id) => providerFields(id, s, {}, f));
+    // DNS server option: flush the cache after a record change (Pi-hole: restarts FTL)
+    const dnsDef = s.dnsProviders.find((p) => p.id === s.dnsProvider);
+    if (dnsDef && dnsDef.canFlushCache) {
+      groups[0].push(switchField('settings.flush_cache', f.dnsFlushCache),
+        h('p', { class: 'muted small', text: t('settings.flush_cache_hint') }));
+    } else {
+      delete f.dnsFlushCache;
+    }
     const providerName = (id) => (s.dnsProviders.concat(s.proxyProviders).find((p) => p.id === id) || { name: id }).name;
 
     function testButton(target) {

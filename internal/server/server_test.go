@@ -34,6 +34,8 @@ type fakeBackend struct {
 	hosts         []string // "ip host"
 	proxies       []map[string]any
 	failNPMCreate bool
+	failFlush     bool
+	flushes       int
 	piholeLogins  int
 	piholeLogouts int
 	lastProxy     map[string]any
@@ -58,6 +60,18 @@ func (f *fakeBackend) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case p == "/api/auth" && r.Method == http.MethodDelete:
 		f.piholeLogouts++
 		w.WriteHeader(204)
+	case p == "/api/action/restartdns" && r.Method == http.MethodPost:
+		if r.Header.Get("X-FTL-SID") != "SID123" {
+			w.WriteHeader(401)
+			return
+		}
+		if f.failFlush {
+			w.WriteHeader(403)
+			json.NewEncoder(w).Encode(map[string]any{"error": map[string]any{"key": "forbidden", "message": "no sudo"}})
+			return
+		}
+		f.flushes++
+		json.NewEncoder(w).Encode(map[string]any{"status": "restarting"})
 	case strings.HasPrefix(p, "/api/config/dns/hosts"):
 		if r.Header.Get("X-FTL-SID") != "SID123" {
 			w.WriteHeader(401)
@@ -676,6 +690,10 @@ func TestCreateEntry(t *testing.T) {
 	if e.backend.piholeLogins != e.backend.piholeLogouts {
 		t.Fatalf("pihole sessions leaked: %d logins, %d logouts", e.backend.piholeLogins, e.backend.piholeLogouts)
 	}
+	// flushing is opt-in (it restarts Pi-hole FTL)
+	if e.backend.flushes != 0 || out["dnsCacheFlushed"] != false {
+		t.Fatalf("flush without setting: flushes=%d dnsCacheFlushed=%v", e.backend.flushes, out["dnsCacheFlushed"])
+	}
 	e.backend.mu.Unlock()
 
 	st, out = c.do("POST", "/api/entries", validEntry())
@@ -712,10 +730,28 @@ func TestEntryOptionsWithoutAllowedDomains(t *testing.T) {
 	}
 }
 
+func TestCreateEntryFlushesCacheWhenEnabled(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	e.configure(t, c, map[string]any{"dnsFlushCache": true})
+	st, out := c.do("GET", "/api/settings", nil)
+	expect(t, st, out, 200, "")
+	if out["dnsFlushCache"] != true {
+		t.Fatalf("setting not stored: %v", out["dnsFlushCache"])
+	}
+	st, out = c.do("POST", "/api/entries", validEntry())
+	expect(t, st, out, 201, "")
+	e.backend.mu.Lock()
+	defer e.backend.mu.Unlock()
+	if e.backend.flushes != 1 || out["dnsCacheFlushed"] != true {
+		t.Fatalf("flushes=%d dnsCacheFlushed=%v, want 1/true", e.backend.flushes, out["dnsCacheFlushed"])
+	}
+}
+
 func TestCreateEntryRollsBackDNS(t *testing.T) {
 	e := newEnv(t)
 	c := e.adminClient(t)
-	e.configure(t, c, nil)
+	e.configure(t, c, map[string]any{"dnsFlushCache": true})
 	e.backend.failNPMCreate = true
 	st, out := c.do("POST", "/api/entries", validEntry())
 	expect(t, st, out, 502, "npm_error")
@@ -723,6 +759,31 @@ func TestCreateEntryRollsBackDNS(t *testing.T) {
 	defer e.backend.mu.Unlock()
 	if len(e.backend.hosts) != 0 {
 		t.Fatalf("DNS record not rolled back: %v", e.backend.hosts)
+	}
+	if e.backend.flushes != 1 {
+		t.Fatalf("pihole cache flushes after rollback = %d, want 1", e.backend.flushes)
+	}
+}
+
+// A failing cache flush must not fail or roll back the entry: the record is
+// fine, only stale cached answers may remain until they expire.
+func TestCreateEntryFlushFailureIsNotFatal(t *testing.T) {
+	e := newEnv(t)
+	c := e.adminClient(t)
+	e.configure(t, c, map[string]any{"dnsFlushCache": true})
+	e.backend.failFlush = true
+	st, out := c.do("POST", "/api/entries", validEntry())
+	expect(t, st, out, 201, "")
+	if out["dnsCacheFlushed"] != false {
+		t.Fatalf("dnsCacheFlushed = %v, want false", out["dnsCacheFlushed"])
+	}
+	e.backend.mu.Lock()
+	defer e.backend.mu.Unlock()
+	if len(e.backend.hosts) != 1 || len(e.backend.proxies) != 1 {
+		t.Fatalf("entry not kept: hosts=%v proxies=%d", e.backend.hosts, len(e.backend.proxies))
+	}
+	if e.backend.piholeLogins != e.backend.piholeLogouts {
+		t.Fatalf("pihole sessions leaked: %d logins, %d logouts", e.backend.piholeLogins, e.backend.piholeLogouts)
 	}
 }
 

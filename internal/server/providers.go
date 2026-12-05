@@ -27,6 +27,7 @@ type providerDef struct {
 
 	url, user, password, ca fieldRef // user is optional (empty key)
 	targetIP                bool     // needs the IP that new DNS records point to
+	flushCache              bool     // DNS client implements provider.CacheFlusher
 
 	openDNS   func(c connConfig, hc *http.Client) (provider.DNS, error)
 	openProxy func(c connConfig, hc *http.Client) (provider.Proxy, error)
@@ -40,6 +41,8 @@ var dnsProviders = []*providerDef{
 		url:      fieldRef{kPiholeURL, "piholeUrl"},
 		password: fieldRef{kPiholePassword, "piholePassword"},
 		ca:       fieldRef{kPiholeCA, "piholeCaPem"},
+		// POST /api/action/restartdns restarts FTL (no API for a cache-only flush).
+		flushCache: true,
 		openDNS: func(c connConfig, hc *http.Client) (provider.DNS, error) {
 			return pihole.New(c.url, c.password, hc)
 		},
@@ -82,12 +85,14 @@ type providerDTO struct {
 	ID        string `json:"id"`
 	Name      string `json:"name"`
 	Available bool   `json:"available"`
+	// CanFlushCache: the "flush DNS cache after changes" option applies.
+	CanFlushCache bool `json:"canFlushCache"`
 }
 
 func providerDTOs(list []*providerDef) []providerDTO {
 	out := make([]providerDTO, 0, len(list))
 	for _, p := range list {
-		out = append(out, providerDTO{ID: p.ID, Name: p.Name, Available: p.available()})
+		out = append(out, providerDTO{ID: p.ID, Name: p.Name, Available: p.available(), CanFlushCache: p.flushCache})
 	}
 	return out
 }

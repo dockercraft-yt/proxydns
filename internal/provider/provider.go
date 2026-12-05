@@ -30,6 +30,14 @@ type DNS interface {
 	DeleteHost(ctx context.Context, ip, domain string) error
 }
 
+// CacheFlusher is implemented by DNS servers that keep answers they cached
+// before a record was added (e.g. a negative NXDOMAIN answer from upstream).
+// FlushCache is called after records were added or removed so new records are
+// answered consistently for all query types.
+type CacheFlusher interface {
+	FlushCache(ctx context.Context) error
+}
+
 // Certificate is a TLS certificate managed by the proxy.
 type Certificate struct {
 	ID      int

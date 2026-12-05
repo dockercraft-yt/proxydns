@@ -362,6 +362,7 @@ td .muted.small { margin-top: .15rem; }
 .toast::before { content: ""; width: 9px; height: 9px; border-radius: 50%; margin-top: .4rem; flex: none; background: var(--muted); }
 .toast.ok::before { background: var(--ok); }
 .toast.err::before { background: var(--err); border-radius: 2px; }
+.toast.warn::before { background: var(--warn); }
 @keyframes toast-in { from { opacity: 0; transform: translateY(-6px); } to { opacity: 1; transform: none; } }
 
 /* ---- route preview (new entry) ------------------------------------------- */

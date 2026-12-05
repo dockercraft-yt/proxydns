@@ -32,6 +32,9 @@ const (
 	kOIDCButtonLabel  = "oidc.button_label"
 	kDNSProvider      = "dns.provider"
 	kProxyProvider    = "proxy.provider"
+	// kDNSFlushCache is "true" if the DNS server's cache is flushed after a
+	// record change (Pi-hole: restarts FTL, DNS is down for a few seconds).
+	kDNSFlushCache = "dns.flush_cache"
 	// kVerified is "true" once the DNS and proxy settings were saved after a
 	// successful connection check. Without it the app stays in setup mode.
 	kVerified = "setup.verified"
@@ -45,6 +48,7 @@ type appSettings struct {
 	ProxyProvider   string
 	NPMTargetIP     string // proxy IP that new DNS records point to
 	AllowedDomains  []string
+	DNSFlushCache   bool
 	OIDCEnabled     bool
 	OIDCIssuer      string
 	OIDCClientID    string
@@ -66,6 +70,7 @@ func (s *Server) loadSettings() (*appSettings, error) {
 		ProxyProvider:   m[kProxyProvider],
 		NPMTargetIP:     m[kNPMTargetIP],
 		AllowedDomains:  allowed,
+		DNSFlushCache:   m[kDNSFlushCache] == "true",
 		OIDCEnabled:     m[kOIDCEnabled] == "true",
 		OIDCIssuer:      m[kOIDCIssuer],
 		OIDCClientID:    m[kOIDCClientID],
@@ -127,6 +132,7 @@ type settingsDTO struct {
 	NPMCA               string        `json:"npmCaPem"`
 	NPMTargetIP         string        `json:"npmTargetIp"`
 	AllowedDomains      string        `json:"allowedDomains"`
+	DNSFlushCache       bool          `json:"dnsFlushCache"`
 	OIDCAvailable       bool          `json:"oidcAvailable"`
 	OIDCEnabled         bool          `json:"oidcEnabled"`
 	OIDCIssuer          string        `json:"oidcIssuer"`
@@ -154,6 +160,7 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request, a *au
 		NPMCA:           st.plain[kNPMCA],
 		NPMTargetIP:     st.NPMTargetIP,
 		AllowedDomains:  strings.Join(st.AllowedDomains, ", "),
+		DNSFlushCache:   st.DNSFlushCache,
 		OIDCAvailable:   !s.desktop(),
 		OIDCEnabled:     st.OIDCEnabled,
 		OIDCIssuer:      st.OIDCIssuer,
@@ -179,6 +186,7 @@ type settingsUpdate struct {
 	NPMCA            string  `json:"npmCaPem"`
 	NPMTargetIP      string  `json:"npmTargetIp"`
 	AllowedDomains   string  `json:"allowedDomains"`
+	DNSFlushCache    bool    `json:"dnsFlushCache"`
 	OIDCEnabled      bool    `json:"oidcEnabled"`
 	OIDCIssuer       string  `json:"oidcIssuer"`
 	OIDCClientID     string  `json:"oidcClientId"`
@@ -311,7 +319,12 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *a
 	if in.OIDCEnabled && !s.desktop() {
 		oidcEnabled = "true"
 	}
+	flushCache := "false"
+	if in.DNSFlushCache && findProvider(dnsProviders, in.DNSProvider).flushCache {
+		flushCache = "true"
+	}
 	plain := map[string]string{
+		kDNSFlushCache:   flushCache,
 		kDNSProvider:     in.DNSProvider,
 		kProxyProvider:   in.ProxyProvider,
 		kNPMTargetIP:     in.NPMTargetIP,
@@ -371,7 +384,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request, a *a
 			changedSecrets = append(changedSecrets, k)
 		}
 	}
-	s.audit(r, a.user, "settings_update", "", true, "providers: "+in.DNSProvider+" + "+in.ProxyProvider+"; secrets changed: "+strings.Join(changedSecrets, ", "))
+	s.audit(r, a.user, "settings_update", "", true, "providers: "+in.DNSProvider+" + "+in.ProxyProvider+"; flush DNS cache: "+flushCache+"; secrets changed: "+strings.Join(changedSecrets, ", "))
 	if len(removed) > 0 {
 		s.audit(r, a.user, "settings_update", "", true, "credentials removed: "+strings.Join(removed, ", "))
 	}
